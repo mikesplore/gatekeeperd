@@ -125,13 +125,14 @@ fun Application.configureAuthRoutes() {
                     email,
                     "A recovery code was used ${AuthSupport.auditContext(call)}"
                 )
-                val token = JwtConfig.createToken(settings.auth, email, role);
+                val token = JwtConfig.createToken(settings.auth, email, role)
                 val refreshToken = AuthSupport.newRefreshToken()
                 RedisService.setRequired(
                     "auth:refresh:${AuthSupport.resetTokenHash(refreshToken)}",
                     "$email|$role",
                     AuthSupport.REFRESH_TTL_SECONDS
                 )
+                AuthCookies.run { call.setRefreshCookie(refreshToken, settings) }
                 call.respond(LoginResponse(token, refreshToken))
             }
 
@@ -373,6 +374,11 @@ fun Application.configureAuthRoutes() {
                     )
                     return@post
                 }
+                val cookieRefresh = call.request.cookies[AuthCookies.REFRESH_COOKIE]
+                if (!cookieRefresh.isNullOrBlank()) {
+                    RedisService.delete("auth:refresh:${AuthSupport.resetTokenHash(cookieRefresh)}")
+                }
+                AuthCookies.run { call.clearRefreshCookie(settings) }
                 call.respond(mapOf("status" to "logged_out"))
             }
 

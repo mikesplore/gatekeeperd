@@ -178,21 +178,34 @@ fun Route.publicAuthRoutes(authUsers: AuthUserRepository, settings: AppSettings,
         }
         runCatching { RedisService.delete(emailKey) }
         logger.info("Successful login: $email (account created ${user.createdAt})")
+        AuthCookies.run { call.setRefreshCookie(refreshToken, settings) }
         call.respond(LoginResponse(token, refreshToken))
     }
 
     post("/api/auth/refresh") {
         val body = runCatching { call.receive<RefreshRequest>() }.getOrNull()
-        if (body == null || body.refreshToken.isBlank()) {
+        val bodyToken = body?.refreshToken?.takeIf { it.isNotBlank() }
+        val cookieToken = call.request.cookies[AuthCookies.REFRESH_COOKIE]?.takeIf { it.isNotBlank() }
+        val rawToken = bodyToken ?: cookieToken
+        if (rawToken.isNullOrBlank()) {
             call.respondError(
                 HttpStatusCode.Unauthorized,
                 "invalid_refresh_token",
                 "Refresh token is invalid"
             ); return@post
         }
-        val key = "auth:refresh:${AuthSupport.resetTokenHash(body.refreshToken)}"
+        val usedCookieOnly = bodyToken == null
+        if (!AuthCookies.run { call.cookieRefreshOriginAllowed(settings, usedCookieOnly) }) {
+            call.respondError(
+                HttpStatusCode.Forbidden,
+                "invalid_refresh_origin",
+                "Refresh request origin is not allowed"
+            ); return@post
+        }
+        val key = "auth:refresh:${AuthSupport.resetTokenHash(rawToken)}"
         val value = RedisService.get(key)
         if (value.isNullOrBlank()) {
+            AuthCookies.run { call.clearRefreshCookie(settings) }
             call.respondError(
                 HttpStatusCode.Unauthorized,
                 "invalid_refresh_token",
@@ -200,17 +213,34 @@ fun Route.publicAuthRoutes(authUsers: AuthUserRepository, settings: AppSettings,
             ); return@post
         }
         val parts = value.split('|', limit = 2)
-        val email = parts[0];
+        val email = parts[0]
         val role = parts.getOrElse(1) { "admin" }
         val nextRefreshToken = AuthSupport.newRefreshToken()
         RedisService.delete(key)
-        RedisService.set("auth:refresh:${AuthSupport.resetTokenHash(nextRefreshToken)}", "$email|$role", AuthSupport.REFRESH_TTL_SECONDS)
+        try {
+            RedisService.setRequired(
+                "auth:refresh:${AuthSupport.resetTokenHash(nextRefreshToken)}",
+                "$email|$role",
+                AuthSupport.REFRESH_TTL_SECONDS
+            )
+        } catch (e: Exception) {
+            logger.error("Failed to store rotated refresh token", e)
+            AuthCookies.run { call.clearRefreshCookie(settings) }
+            call.respondError(
+                HttpStatusCode.ServiceUnavailable,
+                "redis_unavailable",
+                "Authentication storage is temporarily unavailable"
+            ); return@post
+        }
+        AuthCookies.run { call.setRefreshCookie(nextRefreshToken, settings) }
         call.respond(LoginResponse(JwtConfig.createToken(settings.auth, email, role), nextRefreshToken))
     }
 
     post("/api/auth/revoke-refresh") {
         val body = runCatching { call.receive<RefreshRequest>() }.getOrNull()
-        if (body?.refreshToken?.isNotBlank() == true) RedisService.delete("auth:refresh:${AuthSupport.resetTokenHash(body.refreshToken)}")
+        val rawToken = AuthCookies.run { call.refreshTokenFromRequest(body?.refreshToken) }
+        if (rawToken != null) RedisService.delete("auth:refresh:${AuthSupport.resetTokenHash(rawToken)}")
+        AuthCookies.run { call.clearRefreshCookie(settings) }
         call.respond(mapOf("status" to "refresh_revoked"))
     }
 }

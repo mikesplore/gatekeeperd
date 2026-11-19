@@ -32,7 +32,7 @@ The companion Scribed document and notification service is at `/home/mike/Develo
 - Kotlin 2.x, JVM 21, Ktor 3.x, Gradle Kotlin DSL, Koin DI.
 - PostgreSQL via HikariCP + Exposed + Flyway (source of truth for billing, access, deploy, audit).
 - Redis via Jedis for auth rate limits, refresh tokens, JWT revocation, customer sessions — **not** the authoritative gate-status cache.
-- JWT HMAC256 access tokens (~15 minutes) + refresh tokens (~30 days). Admin routes use `auth-jwt` + RBAC.
+- JWT HMAC256 access tokens (~15 minutes) + opaque refresh tokens (~30 days). Browser clients use HttpOnly cookie `gk_admin_refresh` (`Path=/api/auth`, SameSite=Strict); JSON `refreshToken` remains for compatibility. Admin routes use `auth-jwt` + RBAC.
 - Payments: Paystack webhooks (HMAC) and M-Pesa Daraja callbacks.
 - Docker via `DOCKER_SOCKET`. Outside `DEV`, `DOCKER_ALLOWED_REGISTRIES` and `DOCKER_ALLOWED_VOLUME_ROOTS` are required.
 - JSON via kotlinx.serialization. Canonical wire names are camelCase. Legacy snake_case aliases remain on some gate/payment/invoice responses until Nov 2027; clients may send `Prefer: naming=camel` to omit them (see `docs/API.md` field-naming section).

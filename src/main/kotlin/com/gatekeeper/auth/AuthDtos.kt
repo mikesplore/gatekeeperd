@@ -49,7 +49,7 @@ data class LoginResponse(
 )
 
 @Serializable
-data class RefreshRequest(val refreshToken: String)
+data class RefreshRequest(val refreshToken: String = "")
 
 @Serializable
 data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)

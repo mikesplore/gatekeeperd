@@ -76,7 +76,7 @@ The HTTP API is unversioned in the path (`/api/...`). Breaking changes require e
 ## Authentication
 
 ### POST /api/auth/login
-Get a JWT token for admin endpoints.
+Get a JWT access token for admin endpoints and set a refresh cookie.
 
 **Request:**
 ```json
@@ -89,15 +89,31 @@ Get a JWT token for admin endpoints.
 **Response:**
 ```json
 {
-  "token": "eyJhbGciOiJIUzI1NiJ9..."
+  "token": "eyJhbGciOiJIUzI1NiJ9...",
+  "refreshToken": "opaque-refresh-token"
 }
 ```
+
+Also sets HttpOnly cookie `gk_admin_refresh` (`Path=/api/auth`, `SameSite=Strict`, `Secure` in PROD, 30-day TTL).
 
 **Notes:**
 - On first startup, if no users exist, an admin is created from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.
 - If those env vars are missing on a fresh database, no admin user is created and login will fail until you set them and restart.
-- Access token expires in 15 minutes. Use `POST /api/auth/refresh` with the refresh token (30-day TTL) to obtain a new access token.
-- Include token in `Authorization: Bearer <token>` header for protected routes.
+- Access token expires in 15 minutes. Prefer keeping it in memory only; refresh via cookie.
+- `refreshToken` remains in the JSON body for compatibility; browser clients should rely on the cookie.
+- Include the access token in `Authorization: Bearer <token>` for protected routes.
+
+### POST /api/auth/refresh
+Rotate the refresh credential and issue a new access JWT.
+
+Accepts either:
+- JSON `{ "refreshToken": "..." }`, or
+- the `gk_admin_refresh` cookie (credentialed request). Cookie-only refresh requires `Origin`/`Referer` to match `CORS_ALLOWED_ORIGINS`.
+
+**Response:** same shape as login (`token` + `refreshToken`), and refreshes the HttpOnly cookie.
+
+### POST /api/auth/revoke-refresh
+Deletes the refresh token (body and/or cookie) and clears `gk_admin_refresh`.
 
 ### GET /api/auth/me
 Get the authenticated admin user's profile (JWT required).
@@ -1538,7 +1554,7 @@ Common error codes:
 
 6. **Content types:** The resolved service's type controls the default blocked response: frontend services receive HTML paywalls, while backend/API services receive JSON. Requests accepting `text/html` receive the HTML paywall when available.
 ### POST /api/auth/logout
-Revokes the current JWT until its natural expiry. The endpoint requires the current admin token.
+Revokes the current access JWT (`jti`) until its natural expiry, deletes the refresh token from the `gk_admin_refresh` cookie when present, and clears that cookie. Requires the current admin access token.
 
 ### POST /api/auth/2fa/setup
 
