@@ -25,9 +25,9 @@ import kotlin.test.assertTrue
 class ServerTest {
 
     @Test
-    fun `OpenAPI document and Swagger UI are served`() = testApplication {
+    fun `OpenAPI document and Swagger UI are served when enabled`() = testApplication {
         application {
-            configureApiDocumentation()
+            configureApiDocumentation(enabled = true)
         }
 
         val specification = client.get("/openapi.yaml")
@@ -43,6 +43,17 @@ class ServerTest {
         val swagger = client.get("/swagger")
         assertEquals(HttpStatusCode.OK, swagger.status)
         kotlin.test.assertTrue(swagger.bodyAsText().contains("SwaggerUIBundle"))
+    }
+
+    @Test
+    fun `OpenAPI and Swagger are not served when disabled`() = testApplication {
+        application {
+            configureApiDocumentation(enabled = false)
+        }
+
+        assertEquals(HttpStatusCode.NotFound, client.get("/openapi.yaml").status)
+        assertEquals(HttpStatusCode.NotFound, client.get("/openapi.json").status)
+        assertEquals(HttpStatusCode.NotFound, client.get("/swagger").status)
     }
 
     @Test

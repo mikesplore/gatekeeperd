@@ -143,4 +143,54 @@ class AppSettingsTest {
             }
         }
     }
+
+    @Test
+    fun `development allows empty docker allowlists`() {
+        val settings = AppSettings.fromEnv(
+            mapOf("GATEKEEPERD_ENVIRONMENT" to "DEV"),
+            loadDotenv = false
+        )
+        assertEquals(emptyList(), settings.docker.allowedRegistries)
+        assertEquals(emptyList(), settings.docker.allowedVolumeRoots)
+    }
+
+    @Test
+    fun `production requires docker allowlists`() {
+        val base = mapOf(
+            "GATEKEEPERD_ENVIRONMENT" to "PROD",
+            "GATEKEEPERD_SELF_DOMAIN" to "gatekeeper.test",
+            "GATEKEEPER_NGINX_AUTH_UPSTREAM" to "gatekeeperd_backend"
+        )
+        assertFailsWith<IllegalArgumentException> {
+            AppSettings.fromEnv(base, loadDotenv = false).docker
+        }
+        assertFailsWith<IllegalArgumentException> {
+            AppSettings.fromEnv(
+                base + mapOf("DOCKER_ALLOWED_REGISTRIES" to "docker.io"),
+                loadDotenv = false
+            ).docker
+        }
+        val settings = AppSettings.fromEnv(
+            base + mapOf(
+                "DOCKER_ALLOWED_REGISTRIES" to "docker.io,ghcr.io",
+                "DOCKER_ALLOWED_VOLUME_ROOTS" to "/var/lib/gatekeeperd/volumes"
+            ),
+            loadDotenv = false
+        )
+        assertEquals(listOf("docker.io", "ghcr.io"), settings.docker.allowedRegistries)
+        assertEquals(listOf("/var/lib/gatekeeperd/volumes"), settings.docker.allowedVolumeRoots)
+    }
+
+    @Test
+    fun `api docs default on in development and off in production`() {
+        assertEquals(true, AppSettings.fromEnv(mapOf("GATEKEEPERD_ENVIRONMENT" to "DEV"), loadDotenv = false).apiDocsEnabled)
+        assertEquals(false, AppSettings.fromEnv(mapOf("GATEKEEPERD_ENVIRONMENT" to "PROD"), loadDotenv = false).apiDocsEnabled)
+        assertEquals(
+            true,
+            AppSettings.fromEnv(
+                mapOf("GATEKEEPERD_ENVIRONMENT" to "PROD", "ENABLE_API_DOCS" to "true"),
+                loadDotenv = false
+            ).apiDocsEnabled
+        )
+    }
 }

@@ -372,7 +372,7 @@ Use readable lowercase kebab-case names for resources: name standalone container
 
 Deployment candidates are created by the deployment worker rather than through the generic container wizard. Their mappings are port-pool allocations when managed by Gatekeeperd. Docker image pulls may use the Java Docker client or the host CLI (`DOCKER_PULL_VIA_CLI`) to reuse host registry credentials.
 
-Optional `DOCKER_ALLOWED_REGISTRIES` and `DOCKER_ALLOWED_VOLUME_ROOTS` restrict which image registries and host bind-mount roots the API accepts. Empty allowlists preserve legacy unrestricted behavior, so grant the combined host-operation permissions only to trusted operators and configure allowlists when raw container creation is needed. Docker cleanup/pruning excludes active and otherwise retained images as required by the cleanup operation. Do not mount the Docker socket, host root, or sensitive host paths into application containers.
+`DOCKER_ALLOWED_REGISTRIES` and `DOCKER_ALLOWED_VOLUME_ROOTS` restrict which image registries and host bind-mount roots the API accepts. In `DEV`, empty allowlists preserve legacy unrestricted behavior. Outside `DEV`, both lists are required at startup so production cannot silently run unrestricted Docker mutations. Grant the combined host-operation permissions only to trusted operators. Docker cleanup/pruning excludes active and otherwise retained images as required by the cleanup operation. Do not mount the Docker socket, host root, or sensitive host paths into application containers.
 
 ## 15. Background workers and reconciliation
 
@@ -465,7 +465,8 @@ See [.env.example](../.env.example) for all values and deployment comments. The 
 | Customer/integrations | `GATEKEEPER_FRONTEND_URL`, optional `SCRIBED_BASE_URL` and `SCRIBED_API_CLIENT_TOKEN`, `RESEND_*`, `PASSWORD_RESET_URL` | Portal redirects, Scribed document generation and password-reset email. Prefer managing Scribed credentials in Settings; environment variables are a bootstrap fallback. |
 | GitHub | `GITHUB_APP_*`, `GITHUB_WEBHOOK_SECRET` | Private repository clone, deployment webhook and repository integration. |
 | Deployment | `DEPLOYMENT_HOST_PORT_RANGE`, `DEPLOYMENT_DRAIN_DELAY_SECONDS`, `DEPLOYMENT_STALE_MINUTES`, `DEPLOYMENT_SECRETS_KEY` | Stable host-port pool, cutover drain, job stale threshold and encrypted env storage. |
-| Docker | `DOCKER_SOCKET`, `DOCKER_PULL_VIA_CLI`, `DOCKER_ALLOWED_REGISTRIES`, `DOCKER_ALLOWED_VOLUME_ROOTS`, `DOCKER_ALLOW_PUBLIC_PORT_BINDINGS`, `GATEKEEPER_INTERNAL_NETWORK` | Host runtime access, optional allowlists, and explicit public port binding policy. |
+| Docker | `DOCKER_SOCKET`, `DOCKER_PULL_VIA_CLI`, `DOCKER_ALLOWED_REGISTRIES`, `DOCKER_ALLOWED_VOLUME_ROOTS`, `DOCKER_ALLOW_PUBLIC_PORT_BINDINGS`, `GATEKEEPER_INTERNAL_NETWORK` | Host runtime access, allowlists (required outside DEV), and explicit public port binding policy. |
+| API docs | `ENABLE_API_DOCS` | Serves `/swagger` and OpenAPI documents when true. Defaults on in DEV, off in PROD. |
 | Nginx | `GATEKEEPER_NGINX_AUTH_UPSTREAM` | The configured upstream for generated gate auth, bypass, and paywall calls; required in production. |
 | Nginx | `NGINX_DEPLOYMENT_UPSTREAMS_ENABLED`, `NGINX_UPSTREAM_INCLUDE_DIR`, `NGINX_SITES_AVAILABLE`, `NGINX_SITES_ENABLED`, `NGINX_SSL_CERT_PATH`, `GATEKEEPERD_SELF_DOMAIN` | Nginx integration, paths, stable include, and self-site exclusion. |
 | Gate/workers | `DEFAULT_GRACE_PERIOD_DAYS`, `FAIL_MODE`, `AUTOBLOCKER_INTERVAL_MINUTES`, `RECONCILIATION_STALE_MINUTES`, `RECONCILIATION_INTERVAL_MINUTES` | Payment timing, outage policy, and worker cadence. |

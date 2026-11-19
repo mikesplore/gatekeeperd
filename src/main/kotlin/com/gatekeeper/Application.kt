@@ -152,8 +152,8 @@ fun Application.module() {
 
     configureSerialization()
     configureMonitoring()
-    configureApiDocumentation()
     val settings = get<AppSettings>()
+    configureApiDocumentation(enabled = settings.apiDocsEnabled)
     SecretValueCipher.configure(settings.application)
     configureDatabase()
     if (settings.nginx.deploymentUpstreamsEnabled) {

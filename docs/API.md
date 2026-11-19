@@ -5,11 +5,15 @@ API timestamps use ISO-8601 values with an explicit UTC offset. Database timesta
 Base URL: `http://localhost:8080` (development)  
 Content-Type: `application/json` unless noted otherwise
 
-Interactive API reference: [`/swagger`](http://localhost:8080/swagger)
+Interactive API reference: [`/swagger`](http://localhost:8080/swagger) (when enabled)
 
 OpenAPI 3.0.3 document: [`/openapi.yaml`](http://localhost:8080/openapi.yaml)
 
 JSON OpenAPI document: [`/openapi.json`](http://localhost:8080/openapi.json)
+
+OpenAPI/Swagger are enabled by default in `DEV` and disabled by default in `PROD`.
+Set `ENABLE_API_DOCS=true` to expose them outside development. When disabled, those
+paths return `404`.
 
 The OpenAPI document lists all route operations declared by the backend, including
 public, authentication, project, service, deployment, container, nginx, payment,

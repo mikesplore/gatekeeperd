@@ -9,7 +9,13 @@ import io.ktor.server.plugins.swagger.swaggerUI
 
 private const val OPENAPI_RESOURCE = "openapi/openapi.yaml"
 
-fun Application.configureApiDocumentation() {
+/**
+ * Serves OpenAPI and Swagger UI when [enabled] is true.
+ * Production defaults to disabled via `ENABLE_API_DOCS` / AppSettings.apiDocsEnabled.
+ */
+fun Application.configureApiDocumentation(enabled: Boolean = true) {
+    if (!enabled) return
+
     routing {
         get("/openapi.yaml") {
             val specification = requireNotNull(

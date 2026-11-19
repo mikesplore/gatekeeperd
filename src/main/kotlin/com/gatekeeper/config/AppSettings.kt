@@ -149,14 +149,29 @@ class AppSettings private constructor(
     }
     val redis: RedisSettings by lazy { RedisSettings(required("REDIS_HOST"), optional("REDIS_PORT", "6379").toInt()) }
     val docker: DockerSettings by lazy {
+        val allowedRegistries = csv("DOCKER_ALLOWED_REGISTRIES", lowercase = true)
+        val allowedVolumeRoots = csv("DOCKER_ALLOWED_VOLUME_ROOTS")
+        if (environment != AppEnvironment.DEV) {
+            require(allowedRegistries.isNotEmpty()) {
+                "DOCKER_ALLOWED_REGISTRIES must be set when GATEKEEPERD_ENVIRONMENT is not DEV"
+            }
+            require(allowedVolumeRoots.isNotEmpty()) {
+                "DOCKER_ALLOWED_VOLUME_ROOTS must be set when GATEKEEPERD_ENVIRONMENT is not DEV"
+            }
+        }
         DockerSettings(
             optional("DOCKER_SOCKET", "unix:///var/run/docker.sock"),
             optional("GATEKEEPER_INTERNAL_NETWORK", "gk-internal"),
             boolean("DOCKER_PULL_VIA_CLI", false),
-            csv("DOCKER_ALLOWED_REGISTRIES", lowercase = true),
-            csv("DOCKER_ALLOWED_VOLUME_ROOTS"),
+            allowedRegistries,
+            allowedVolumeRoots,
             boolean("DOCKER_ALLOW_PUBLIC_PORT_BINDINGS", false)
         )
+    }
+
+    /** OpenAPI/Swagger are public when enabled. Default on in DEV, off in PROD. */
+    val apiDocsEnabled: Boolean by lazy {
+        boolean("ENABLE_API_DOCS", environment == AppEnvironment.DEV)
     }
     val nginx: NginxSettings by lazy {
         val hostOperationsEnabled = boolean("GATEKEEPERD_NGINX_HOST_SUDO", false)
