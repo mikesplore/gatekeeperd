@@ -64,71 +64,180 @@
   "paths": {
     "/": {
       "get": {
-        "tags": ["Customer"],
+        "tags": [
+          "Customer"
+        ],
         "summary": "Render public support landing page",
         "operationId": "GetSupportLanding",
         "security": [],
-        "responses": {"200": {"description": "Support landing page HTML", "content": {"text/html": {"schema": {"type": "string"}}}}}
+        "responses": {
+          "200": {
+            "description": "Support landing page HTML",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/support": {
       "get": {
-        "tags": ["Customer"],
+        "tags": [
+          "Customer"
+        ],
         "summary": "Render public support landing page",
         "operationId": "GetSupportLandingAlias",
         "security": [],
-        "responses": {"200": {"description": "Support landing page HTML", "content": {"text/html": {"schema": {"type": "string"}}}}}
+        "responses": {
+          "200": {
+            "description": "Support landing page HTML",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/support/access/request": {
       "post": {
-        "tags": ["Customer"],
+        "tags": [
+          "Customer"
+        ],
         "summary": "Request a customer support sign-in code",
         "description": "The response does not disclose whether the email belongs to a customer.",
         "operationId": "PostSupportAccessRequest",
         "security": [],
-        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {"type": "object", "required": ["email"], "properties": {"email": {"type": "string", "format": "email"}}}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {"description": "Code entry page HTML", "content": {"text/html": {"schema": {"type": "string"}}}},
-          "400": {"description": "Invalid email address"},
-          "503": {"description": "Sign-in code service unavailable"}
+          "200": {
+            "description": "Code entry page HTML",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid email address"
+          },
+          "503": {
+            "description": "Sign-in code service unavailable"
+          }
         }
       }
     },
     "/support/access/verify": {
       "post": {
-        "tags": ["Customer"],
+        "tags": [
+          "Customer"
+        ],
         "summary": "Verify a customer support sign-in code",
         "operationId": "PostSupportAccessVerify",
         "security": [],
-        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {"type": "object", "required": ["challenge", "code"], "properties": {"challenge": {"type": "string"}, "code": {"type": "string"}}}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "challenge",
+                  "code"
+                ],
+                "properties": {
+                  "challenge": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
-          "302": {"description": "Verified; sets the support session cookie and redirects to services"},
-          "400": {"description": "Invalid or expired code"},
-          "503": {"description": "Sign-in verification unavailable"}
+          "302": {
+            "description": "Verified; sets the support session cookie and redirects to services"
+          },
+          "400": {
+            "description": "Invalid or expired code"
+          },
+          "503": {
+            "description": "Sign-in verification unavailable"
+          }
         }
       }
     },
     "/support/services": {
       "get": {
-        "tags": ["Customer"],
+        "tags": [
+          "Customer"
+        ],
         "summary": "Show services for the signed-in customer",
         "operationId": "GetSupportServices",
         "security": [],
         "responses": {
-          "200": {"description": "Customer services page HTML", "content": {"text/html": {"schema": {"type": "string"}}}},
-          "302": {"description": "Missing or invalid support session redirects to sign-in"},
-          "503": {"description": "Sign-in session service unavailable"}
+          "200": {
+            "description": "Customer services page HTML",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Missing or invalid support session redirects to sign-in"
+          },
+          "503": {
+            "description": "Sign-in session service unavailable"
+          }
         }
       }
     },
     "/support/logout": {
       "post": {
-        "tags": ["Customer"],
+        "tags": [
+          "Customer"
+        ],
         "summary": "End the customer support session",
         "operationId": "PostSupportLogout",
         "security": [],
-        "responses": {"302": {"description": "Clears the support session cookie and redirects to sign-in"}}
+        "responses": {
+          "302": {
+            "description": "Clears the support session cookie and redirects to sign-in"
+          }
+        }
       }
     },
     "/api/admin/audit": {
@@ -570,13 +679,61 @@
     },
     "/api/admin/containers/{name}/networks/move": {
       "post": {
-        "tags": ["Containers"],
+        "tags": [
+          "Containers"
+        ],
         "summary": "Move a container between Docker networks",
         "description": "Connects the target network before disconnecting the selected source. Requires docker.manage.",
         "operationId": "MoveApiAdminContainerNetwork",
-        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["targetNetwork", "disconnectFromNetwork"], "properties": {"targetNetwork": {"type": "string"}, "disconnectFromNetwork": {"type": "string"}}}}}},
-        "responses": {"200": {"description": "Container network move completed"}, "400": {"description": "Invalid network selection"}, "404": {"description": "Container or network not found"}, "409": {"description": "Network move failed or could not be completed"}, "503": {"description": "Docker is unavailable"}}
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "targetNetwork",
+                  "disconnectFromNetwork"
+                ],
+                "properties": {
+                  "targetNetwork": {
+                    "type": "string"
+                  },
+                  "disconnectFromNetwork": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Container network move completed"
+          },
+          "400": {
+            "description": "Invalid network selection"
+          },
+          "404": {
+            "description": "Container or network not found"
+          },
+          "409": {
+            "description": "Network move failed or could not be completed"
+          },
+          "503": {
+            "description": "Docker is unavailable"
+          }
+        }
       }
     },
     "/api/admin/containers/{name}/delete": {
@@ -5271,7 +5428,9 @@
     },
     "/api/admin/projects/{slug}/deployments/{id}/diagnostics": {
       "get": {
-        "tags": ["Projects"],
+        "tags": [
+          "Projects"
+        ],
         "summary": "Get deployment diagnostics",
         "description": "Returns deployment status, step, redacted output, and the final 100 candidate container log lines when a failed candidate was removed. See docs/API.md for details.",
         "operationId": "GetApiAdminProjectsByslugDeploymentsByidDiagnostics",
@@ -5283,11 +5442,23 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "deploymentId": {"type": "string", "format": "uuid"},
-                    "status": {"type": "string"},
-                    "step": {"type": "string"},
-                    "errorMessage": {"type": "string", "nullable": true},
-                    "logs": {"type": "string"}
+                    "deploymentId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "step": {
+                      "type": "string"
+                    },
+                    "errorMessage": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "logs": {
+                      "type": "string"
+                    }
                   }
                 }
               }
@@ -5297,14 +5468,31 @@
             "description": "Project or deployment not found",
             "content": {
               "application/json": {
-                "schema": {"$ref": "#/components/schemas/ApiError"}
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
               }
             }
           }
         },
         "parameters": [
-          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
-          {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
         ]
       }
     },
@@ -6300,17 +6488,47 @@
                     "available"
                   ],
                   "properties": {
-                    "available": { "type": "boolean" },
-                    "id": { "type": "string", "nullable": true },
-                    "runId": { "type": "string", "nullable": true },
-                    "commit": { "type": "string", "nullable": true },
-                    "status": { "type": "string", "nullable": true },
-                    "phase": { "type": "string", "nullable": true },
-                    "exitCode": { "type": "integer", "nullable": true },
-                    "startedAt": { "type": "string", "nullable": true },
-                    "finishedAt": { "type": "string", "nullable": true },
-                    "errorLog": { "type": "string" },
-                    "logTruncated": { "type": "boolean" }
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "runId": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "commit": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "status": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "phase": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "exitCode": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "startedAt": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "finishedAt": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "errorLog": {
+                      "type": "string"
+                    },
+                    "logTruncated": {
+                      "type": "boolean"
+                    }
                   }
                 }
               }
@@ -8150,6 +8368,32 @@
         },
         "x-code-location": "com/gatekeeper/plugins/ApiDocumentation.kt:24",
         "security": []
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Prometheus metrics scrape",
+        "description": "Process-local counter exposition. Disable with ENABLE_PROMETHEUS_METRICS=false. Prefer scraping over the loopback interface or a private network.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Metrics endpoint disabled"
+          }
+        },
+        "operationId": "GetMetrics"
       }
     }
   },

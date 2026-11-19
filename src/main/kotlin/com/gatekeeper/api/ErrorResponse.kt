@@ -30,23 +30,37 @@ class HttpApiException(
     override val message: String
 ) : RuntimeException(message)
 
+/**
+ * Gate/paywall JSON body.
+ *
+ * Emits both camelCase (admin-aligned) and legacy snake_case field names so Traefik
+ * ForwardAuth clients and older parsers keep working during the naming transition.
+ */
 @Serializable
 data class PaymentRequiredResponse(
     val error: String = "payment_required",
     val message: String,
     val timestamp: String,
-    val payment_link: String = "",
-    val pay_url: String = "",
+    val paymentLink: String = "",
+    val payUrl: String = "",
     val project: String = "",
     val domain: String = "",
-    val amount_due: String = "",
+    val amountDue: String = "",
     val currency: String = "",
-    val due_date: String = "",
+    val dueDate: String = "",
     val contact: String = "support@gatekeeper.local",
+    val blockReason: String = "",
+    val reasonSource: String = "",
+    val reasonNote: String? = null,
+    val service: String = "",
+    // Legacy snake_case aliases (same values as camelCase fields above).
+    val payment_link: String = "",
+    val pay_url: String = "",
+    val amount_due: String = "",
+    val due_date: String = "",
     val block_reason: String = "",
     val reason_source: String = "",
     val reason_note: String? = null,
-    val service: String = ""
 )
 
 fun currentErrorTimestamp(): String = ApiTimestamp.format(LocalDateTime.now())
@@ -86,6 +100,12 @@ fun paymentRequiredResponse(
     supportContactEmail: String
 ): PaymentRequiredResponse {
     val dateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+    val amountDue = paywall?.amountDue?.stripTrailingZeros()?.toPlainString().orEmpty()
+    val dueDate = paywall?.dueDate?.format(dateFormatter).orEmpty()
+    val blockReason = paywall?.blockReasonCode?.value.orEmpty()
+    val reasonSource = paywall?.reasonSource.orEmpty()
+    val reasonNote = paywall?.blockReasonNote
+    val payUrl = paywall?.let { "/api/customer/projects/${java.net.URLEncoder.encode(it.slug, Charsets.UTF_8)}/portal" }.orEmpty()
     return PaymentRequiredResponse(
         message = when (paywall?.blockReasonCode) {
             com.gatekeeper.db.tables.AccessBlockReason.PAYMENT -> "Access is suspended pending payment."
@@ -96,17 +116,25 @@ fun paymentRequiredResponse(
             null -> "Access is currently unavailable."
         },
         timestamp = currentErrorTimestamp(),
-        pay_url = paywall?.let { "/api/customer/projects/${java.net.URLEncoder.encode(it.slug, Charsets.UTF_8)}/portal" }.orEmpty(),
+        paymentLink = payUrl,
+        payUrl = payUrl,
         project = paywall?.name.orEmpty(),
         domain = paywall?.domain.orEmpty(),
-        amount_due = paywall?.amountDue?.stripTrailingZeros()?.toPlainString().orEmpty(),
+        amountDue = amountDue,
         currency = paywall?.currency.orEmpty(),
-        due_date = paywall?.dueDate?.format(dateFormatter).orEmpty(),
+        dueDate = dueDate,
         contact = supportContactEmail,
-        block_reason = paywall?.blockReasonCode?.value.orEmpty(),
-        reason_source = paywall?.reasonSource.orEmpty(),
-        reason_note = paywall?.blockReasonNote,
-        service = paywall?.serviceName.orEmpty()
+        blockReason = blockReason,
+        reasonSource = reasonSource,
+        reasonNote = reasonNote,
+        service = paywall?.serviceName.orEmpty(),
+        payment_link = payUrl,
+        pay_url = payUrl,
+        amount_due = amountDue,
+        due_date = dueDate,
+        block_reason = blockReason,
+        reason_source = reasonSource,
+        reason_note = reasonNote,
     )
 }
 

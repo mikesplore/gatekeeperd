@@ -46,7 +46,7 @@ Get a JWT token for admin endpoints.
 **Notes:**
 - On first startup, if no users exist, an admin is created from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.
 - If those env vars are missing on a fresh database, no admin user is created and login will fail until you set them and restart.
-- Token expires in 24 hours.
+- Access token expires in 15 minutes. Use `POST /api/auth/refresh` with the refresh token (30-day TTL) to obtain a new access token.
 - Include token in `Authorization: Bearer <token>` header for protected routes.
 
 ### GET /api/auth/me
@@ -127,18 +127,26 @@ When `domain` is supplied, Gatekeeperd resolves the configured site by domain, t
 - `200 OK` — project is active, Traefik forwards the request to the client container
 - `402 Payment Required` — project is blocked
   - For `frontend` projects: `Content-Type: text/html`, body is a paywall page
-  - For `backend` projects: `Content-Type: application/json`, body:
+  - For `backend` projects: `Content-Type: application/json`, body (camelCase preferred; snake_case aliases are also present for legacy clients):
     ```json
     {
       "error": "payment_required",
       "message": "Access is temporarily paused.",
       "timestamp": "2026-07-28T12:00:00+03:00",
-      "payment_link": "https://paystack.com/pay/xxxx",
+      "paymentLink": "/api/customer/projects/demo/portal",
+      "payUrl": "/api/customer/projects/demo/portal",
+      "amountDue": "50.00",
+      "blockReason": "manual_hold",
+      "reasonSource": "service",
+      "reasonNote": "Maintenance requested by the customer",
+      "service": "frontend",
+      "contact": "support@gatekeeper.local",
+      "payment_link": "/api/customer/projects/demo/portal",
+      "pay_url": "/api/customer/projects/demo/portal",
+      "amount_due": "50.00",
       "block_reason": "manual_hold",
       "reason_source": "service",
-      "reason_note": "Maintenance requested by the customer",
-      "service": "frontend",
-      "contact": "support@gatekeeper.local"
+      "reason_note": "Maintenance requested by the customer"
     }
     ```
 - `402` with JSON for unrecognized slugs (fail-closed):

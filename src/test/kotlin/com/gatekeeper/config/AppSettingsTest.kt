@@ -193,4 +193,13 @@ class AppSettingsTest {
             ).apiDocsEnabled
         )
     }
+
+    @Test
+    fun `prometheus metrics default enabled and can be disabled`() {
+        assertEquals(true, AppSettings.fromEnv(emptyMap(), loadDotenv = false).telemetry.prometheusMetricsEnabled)
+        assertEquals(
+            false,
+            AppSettings.fromEnv(mapOf("ENABLE_PROMETHEUS_METRICS" to "false"), loadDotenv = false).telemetry.prometheusMetricsEnabled
+        )
+    }
 }

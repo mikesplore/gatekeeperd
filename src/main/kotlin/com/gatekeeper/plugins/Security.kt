@@ -3,6 +3,7 @@ package com.gatekeeper.plugins
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import com.gatekeeper.api.respondError
+import com.gatekeeper.auth.AuthSupport
 import com.gatekeeper.config.AppSettings
 import org.slf4j.LoggerFactory
 import io.ktor.http.*
@@ -38,7 +39,7 @@ object JwtConfig {
             .withJWTId(UUID.randomUUID().toString())
             .withClaim("role", role)
             .withIssuedAt(now)
-            .withExpiresAt(Date(now.time + 24 * 3600 * 1000))
+            .withExpiresAt(Date(now.time + AuthSupport.ACCESS_TTL_SECONDS * 1000L))
             .sign(algorithm(settings))
     }
 

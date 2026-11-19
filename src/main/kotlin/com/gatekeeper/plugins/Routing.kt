@@ -1,6 +1,6 @@
 package com.gatekeeper.plugins
 
-import com.gatekeeper.admin.system.configureDockerAdminRoutes
+import com.gatekeeper.config.AppSettings
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.ContentType
 import io.ktor.server.application.Application
@@ -22,6 +22,7 @@ internal suspend fun io.ktor.server.application.ApplicationCall.respondReadiness
 
 fun Application.configureRouting() {
     val health = get<HealthApplicationService>()
+    val telemetry = get<AppSettings>().telemetry
     routing {
         get("/api/health") { call.respond(mapOf("status" to "ok")) }
         get("/api/version") { call.respond(health.version()) }
@@ -34,6 +35,14 @@ fun Application.configureRouting() {
         get("/health/ready") {
             call.respondReadiness(health.readiness())
         }
+
+        // Process-local scrape target. Keep /api/admin/metrics as the JWT JSON snapshot.
+        get("/metrics") {
+            if (!telemetry.prometheusMetricsEnabled) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
+            call.respondText(Metrics.prometheusText(), ContentType.parse("text/plain; version=0.0.4; charset=utf-8"))
+        }
     }
-    configureDockerAdminRoutes()
 }

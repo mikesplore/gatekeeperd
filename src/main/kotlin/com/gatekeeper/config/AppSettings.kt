@@ -72,7 +72,11 @@ class AppSettings private constructor(
         val scribedApiToken: String
     )
 
-    data class TelemetrySettings(val otlpEndpoint: String?)
+    data class TelemetrySettings(
+        val otlpEndpoint: String?,
+        /** Serves Prometheus text at GET /metrics when true. */
+        val prometheusMetricsEnabled: Boolean,
+    )
 
     data class OperationsSettings(val nginxConfigLogEnabled: Boolean)
 
@@ -229,7 +233,12 @@ class AppSettings private constructor(
             optional("SCRIBED_API_TOKEN", "")
         )
     }
-    val telemetry: TelemetrySettings by lazy { TelemetrySettings(get("OTEL_EXPORTER_OTLP_ENDPOINT")) }
+    val telemetry: TelemetrySettings by lazy {
+        TelemetrySettings(
+            get("OTEL_EXPORTER_OTLP_ENDPOINT"),
+            boolean("ENABLE_PROMETHEUS_METRICS", true),
+        )
+    }
     val operations: OperationsSettings by lazy { OperationsSettings(boolean("NGINX_CONFIG_LOG_ENABLED", true)) }
     val deploymentWorker: DeploymentWorkerSettings by lazy {
         val slotName = optional("GATEKEEPER_SLOT_NAME", "").trim().takeIf { it.isNotEmpty() }

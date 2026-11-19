@@ -425,7 +425,7 @@ The outbox, payment event dedupe key, deployment claim token, unique host-port a
 
 Application logs use Logback and SLF4J. Ktor API calls are logged; each request has a correlation ID (`X-Request-ID`) that is returned and added to MDC. Use that ID to correlate a dashboard/API request with backend logs. The admin logs endpoint provides recent process logs for the dashboard; it is a view of application logs, not a long-term database log archive.
 
-`Metrics` maintains application counters for gate decisions, webhooks, worker runs and failures, and related operations. OpenTelemetry creates request and blocking-operation spans; export is optional through OTLP configuration. Metrics/traces are process-local unless an external observability exporter/collector is configured.
+`Metrics` maintains application counters for gate decisions, webhooks, worker runs and failures, and related operations. `GET /api/admin/metrics` (JWT, `operations.read`) returns the JSON snapshot used by the admin UI. `GET /metrics` exposes the same counters in Prometheus text format when `ENABLE_PROMETHEUS_METRICS` is true (default). Prefer scraping `/metrics` on loopback or a private network. OpenTelemetry creates request and blocking-operation spans; export is optional through OTLP configuration.
 
 For production debugging, inspect the service journal as well as the dashboard logs. Docker, nginx, sudo, and Certbot may emit details outside Gatekeeperd's application logger.
 
@@ -467,6 +467,7 @@ See [.env.example](../.env.example) for all values and deployment comments. The 
 | Deployment | `DEPLOYMENT_HOST_PORT_RANGE`, `DEPLOYMENT_DRAIN_DELAY_SECONDS`, `DEPLOYMENT_STALE_MINUTES`, `DEPLOYMENT_SECRETS_KEY` | Stable host-port pool, cutover drain, job stale threshold and encrypted env storage. |
 | Docker | `DOCKER_SOCKET`, `DOCKER_PULL_VIA_CLI`, `DOCKER_ALLOWED_REGISTRIES`, `DOCKER_ALLOWED_VOLUME_ROOTS`, `DOCKER_ALLOW_PUBLIC_PORT_BINDINGS`, `GATEKEEPER_INTERNAL_NETWORK` | Host runtime access, allowlists (required outside DEV), and explicit public port binding policy. |
 | API docs | `ENABLE_API_DOCS` | Serves `/swagger` and OpenAPI documents when true. Defaults on in DEV, off in PROD. |
+| Prometheus | `ENABLE_PROMETHEUS_METRICS` | Serves `GET /metrics` Prometheus text when true (default on). |
 | Nginx | `GATEKEEPER_NGINX_AUTH_UPSTREAM` | The configured upstream for generated gate auth, bypass, and paywall calls; required in production. |
 | Nginx | `NGINX_DEPLOYMENT_UPSTREAMS_ENABLED`, `NGINX_UPSTREAM_INCLUDE_DIR`, `NGINX_SITES_AVAILABLE`, `NGINX_SITES_ENABLED`, `NGINX_SSL_CERT_PATH`, `GATEKEEPERD_SELF_DOMAIN` | Nginx integration, paths, stable include, and self-site exclusion. |
 | Gate/workers | `DEFAULT_GRACE_PERIOD_DAYS`, `FAIL_MODE`, `AUTOBLOCKER_INTERVAL_MINUTES`, `RECONCILIATION_STALE_MINUTES`, `RECONCILIATION_INTERVAL_MINUTES` | Payment timing, outage policy, and worker cadence. |
@@ -533,10 +534,10 @@ src/main/kotlin/com/gatekeeper/
 src/main/resources/
 ├── application.conf                  Ktor defaults
 ├── logback.xml                       logging config
-└── db/migration/                     Flyway V1..V21 schema evolution
+└── db/migration/                     Flyway V1..V33 schema evolution
 ```
 
-Tests are under `src/test/kotlin/com/gatekeeper`, organized by feature. Nginx/Docker/deployment tests primarily use fakes, pure policy helpers, and temporary directories; database integration tests have separate container/test support.
+Tests are under `src/test/kotlin/com/gatekeeper`, organized by feature. Nginx/Docker/deployment tests primarily use fakes, pure policy helpers, and temporary directories. `src/test/.../integration` uses Testcontainers (Postgres + Redis) for Flyway/auth seed coverage when Docker is available.
 
 ## 24. Migration history
 
@@ -565,6 +566,18 @@ The current migration files document how the schema developed. V1 supplies the c
 | V19 | Deployment host-port pool allocations. |
 | V20 | Nginx site upstream-kind classification. |
 | V21 | Custom nginx locations. |
+| V22 | Service type column. |
+| V23 | Site upstream container port. |
+| V24 | Service-level domain bindings. |
+| V25 | Centralized registry credentials. |
+| V26 | Role-based access control tables and seeds. |
+| V27 | Gatekeeper service invoices. |
+| V28 | Remove project type column. |
+| V29 | Customer first and last name. |
+| V30 | Deployment container preset. |
+| V31 | Release domains from archived projects. |
+| V32 | Remove sites for archived projects. |
+| V33 | M-Pesa pending payer fingerprint. |
 
 Migration SQL is authoritative for exact constraints and data transformations. Before changing a persisted invariant, update the Exposed table, migration, repositories, API contract and focused tests together.
 

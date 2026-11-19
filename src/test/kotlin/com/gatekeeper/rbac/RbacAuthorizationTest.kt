@@ -88,6 +88,11 @@ class RbacAuthorizationTest {
             RbacPermissionPolicy.permissions(HttpMethod.Post, "/api/admin/project-setup/projects/1/deploy")
         )
         assertEquals("roles.manage", RbacPermissionPolicy.permissions(HttpMethod.Post, "/api/admin/rbac/roles")?.single())
+        assertEquals(setOf("notifications.read"), RbacPermissionPolicy.permissions(HttpMethod.Get, "/api/admin/notifications"))
+        assertEquals(setOf("customers.read"), RbacPermissionPolicy.permissions(HttpMethod.Get, "/api/admin/dashboard/customers"))
+        assertEquals(setOf("payments.read"), RbacPermissionPolicy.permissions(HttpMethod.Get, "/api/admin/dashboard/customers/1/transactions"))
+        assertEquals(setOf("nginx.read"), RbacPermissionPolicy.permissions(HttpMethod.Get, "/api/admin/dashboard/sites"))
+        assertEquals(setOf("integrations.manage"), RbacPermissionPolicy.permissions(HttpMethod.Post, "/api/admin/integrations/outbox/1/replay"))
         assertEquals(null, RbacPermissionPolicy.permissions(HttpMethod.Get, "/api/admin/unregistered"))
         assertEquals(null, RbacPermissionPolicy.permissions(HttpMethod.Get, "/api/health"))
     }

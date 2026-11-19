@@ -11,6 +11,8 @@ import java.util.UUID
 object AuthSupport {
     const val LOGIN_WINDOW_SECONDS = 15 * 60
     const val LOGIN_ATTEMPT_LIMIT = 10
+    /** Short-lived access JWT; clients refresh via /api/auth/refresh. */
+    const val ACCESS_TTL_SECONDS = 15 * 60
     const val REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60
     const val TOTP_PENDING_TTL_SECONDS = 10 * 60
     const val TWO_FACTOR_FAILURE_LIMIT = 5

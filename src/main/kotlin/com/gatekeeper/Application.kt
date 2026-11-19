@@ -168,6 +168,7 @@ fun Application.module() {
         configureNginxRoutes()
     }
     configureRouting()
+    configureDockerAdminRoutes()
     configureGateRoutes()
     configurePaymentRoutes()
     configureCustomerRoutes()

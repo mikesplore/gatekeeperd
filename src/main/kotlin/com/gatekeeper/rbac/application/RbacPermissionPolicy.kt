@@ -2,7 +2,14 @@ package com.gatekeeper.rbac.application
 
 import io.ktor.http.HttpMethod
 
-/** Maps every protected admin route to one catalogued permission. Unknown routes fail closed. */
+/**
+ * Maps every protected admin route to catalogued permissions. Unknown routes fail closed.
+ *
+ * Matching is intentionally ordered: more specific prefixes (payments under a project,
+ * deployment diagnostics, Docker host mutations) must win before broader `/projects/` or
+ * `/system/` catch-alls. When adding a route, put its rule above any broader prefix that
+ * would otherwise claim it, and extend [RbacAuthorizationTest].
+ */
 object RbacPermissionPolicy {
     fun permissions(method: HttpMethod, rawPath: String): Set<String>? {
         val path = rawPath.trimEnd('/').ifBlank { "/" }

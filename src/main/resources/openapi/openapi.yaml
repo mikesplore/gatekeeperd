@@ -5478,6 +5478,24 @@ paths:
               schema:
                 type: string
       operationId: GetApiGatePaywall
+  /metrics:
+    get:
+      tags:
+      - Health
+      summary: Prometheus metrics scrape
+      description: Process-local counter exposition. Disable with ENABLE_PROMETHEUS_METRICS=false.
+        Prefer scraping over the loopback interface or a private network.
+      security: []
+      responses:
+        '200':
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Metrics endpoint disabled
+      operationId: GetMetrics
   /api/health:
     get:
       tags:
