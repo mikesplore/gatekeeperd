@@ -3,7 +3,7 @@
   "info": {
     "title": "Gatekeeperd API",
     "version": "1.0.0",
-    "description": "Payment gating, project administration, deployment, container, and gateway API. The full endpoint guide is maintained in docs/API.md. Admin operations require a Gatekeeperd JWT unless explicitly marked public. Gate decisions use 200/403 for nginx auth_request and 200/402 for Traefik ForwardAuth.",
+    "description": "Payment gating, project administration, deployment, container, and gateway API. Full guide: docs/API.md (includes domain map, resources vs actions, Prefer: naming=camel, and snake_case alias sunset Fri, 19 Nov 2027 00:00:00 GMT). Admin operations require a Gatekeeperd JWT unless marked public. Gate decisions use 200/403 for nginx auth_request and 200/402 for Traefik ForwardAuth.",
     "contact": {
       "name": "Gatekeeperd"
     }

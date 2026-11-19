@@ -1,5 +1,7 @@
 package com.gatekeeper.feature.payment.presentation
 
+import com.gatekeeper.api.ApiNaming
+import com.gatekeeper.api.ApiNaming.applyLegacyAliasDeprecationHeaders
 import com.gatekeeper.api.InputValidators
 import com.gatekeeper.api.dto.*
 import com.gatekeeper.api.respondError
@@ -142,7 +144,17 @@ fun Application.configurePaymentAdminRoutes() {
                 call.application.get<InitiatePayment>()(
                     InitiatePayment.Command("paystack", slug, requestedAmount, email = email, currency = "", serviceId = serviceId)
                 ).fold(
-                    onSuccess = { initiated -> call.respond(InitializePaymentResponse(initiated.authorizationUrl.orEmpty())) },
+                    onSuccess = { initiated ->
+                        val link = initiated.authorizationUrl.orEmpty()
+                        val includeLegacy = ApiNaming.includeLegacyAliases(call)
+                        call.applyLegacyAliasDeprecationHeaders()
+                        call.respond(
+                            InitializePaymentResponse(
+                                paymentLink = link,
+                                payment_link = link.takeIf { includeLegacy },
+                            )
+                        )
+                    },
                     onFailure = { error ->
                         val failure = error as? InitiatePayment.PaymentInitiationFailure
                         val status = when (failure?.kind) {

@@ -3,6 +3,8 @@ package com.gatekeeper.admin.service
 
 import com.gatekeeper.admin.application.serviceCoordinates
 import com.gatekeeper.admin.model.*
+import com.gatekeeper.api.ApiNaming
+import com.gatekeeper.api.ApiNaming.applyLegacyAliasDeprecationHeaders
 import com.gatekeeper.api.respondError
 import com.gatekeeper.db.tables.AdjustmentType
 import com.gatekeeper.feature.payment.data.persistence.ProjectBalanceAdapter
@@ -96,8 +98,17 @@ fun Route.registerServiceBillingRoutes(dependencies: ServiceAdminDependencies) {
                 "No invoice has been created for this service"
             )
         }
+        val includeLegacy = ApiNaming.includeLegacyAliases(call)
+        call.applyLegacyAliasDeprecationHeaders()
         call.respond(buildJsonObject {
-            put("invoice", invoiceJson(invoice, serviceInvoices.balance(serviceId) ?: BigDecimal.ZERO))
+            put(
+                "invoice",
+                invoiceJson(
+                    invoice,
+                    serviceInvoices.balance(serviceId) ?: BigDecimal.ZERO,
+                    includeLegacyAliases = includeLegacy,
+                )
+            )
         })
     }
 
@@ -273,20 +284,27 @@ fun Route.registerServiceBillingRoutes(dependencies: ServiceAdminDependencies) {
     }
 }
 
-private fun invoiceJson(invoice: ServiceInvoiceApplicationService.InvoiceView, balance: BigDecimal) = buildJsonObject {
+private fun invoiceJson(
+    invoice: ServiceInvoiceApplicationService.InvoiceView,
+    balance: BigDecimal,
+    includeLegacyAliases: Boolean = true,
+) = buildJsonObject {
     put("id", invoice.scribedInvoiceId ?: "gatekeeper-${invoice.serviceId}")
     put("description", invoice.description)
     put("amount", invoice.amount.toPlainString())
     put("paid", invoice.paid.toPlainString())
     put("balance", balance.toPlainString())
     put("currency", invoice.currency)
-    put("due_date", invoice.dueDate?.toString())
+    val dueDate = invoice.dueDate?.toString()
+    put("dueDate", dueDate)
+    if (includeLegacyAliases) put("due_date", dueDate)
     put("payments", buildJsonArray {
         invoice.payments.forEach { payment ->
             addJsonObject {
                 put("id", payment.id.toString())
-                put("provider_reference", payment.providerReference)
+                put("providerReference", payment.providerReference)
                 put("amount", payment.amount.toPlainString())
+                if (includeLegacyAliases) put("provider_reference", payment.providerReference)
             }
         }
     })

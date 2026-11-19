@@ -22,4 +22,29 @@ class PaymentRequiredResponseNamingTest {
         assertTrue(encoded.contains("\"block_reason\""))
         assertTrue(encoded.contains("ops@example.test"))
     }
+
+    @Test
+    fun `initialize payment response prefers paymentLink`() {
+        val dual = InitializePaymentResponseFixture.encode(includeLegacy = true)
+        assertTrue(dual.contains("\"paymentLink\""))
+        assertTrue(dual.contains("\"payment_link\""))
+        val camel = InitializePaymentResponseFixture.encode(includeLegacy = false)
+        assertTrue(camel.contains("\"paymentLink\""))
+        assertTrue(!camel.contains("\"payment_link\""))
+    }
+}
+
+private object InitializePaymentResponseFixture {
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+
+    fun encode(includeLegacy: Boolean): String {
+        val body = com.gatekeeper.feature.payment.presentation.InitializePaymentResponse(
+            paymentLink = "https://pay.example/test",
+            payment_link = "https://pay.example/test".takeIf { includeLegacy },
+        )
+        return json.encodeToString(
+            com.gatekeeper.feature.payment.presentation.InitializePaymentResponse.serializer(),
+            body,
+        )
+    }
 }

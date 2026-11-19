@@ -33,10 +33,12 @@ class HttpApiException(
 /**
  * Gate/paywall JSON body.
  *
- * Emits both camelCase (admin-aligned) and legacy snake_case field names so Traefik
- * ForwardAuth clients and older parsers keep working during the naming transition.
+ * Canonical fields are camelCase. Legacy snake_case aliases are optional and omitted when
+ * the client sends `Prefer: naming=camel` (see [ApiNaming]). Default responses still include
+ * aliases until [ApiNaming.LEGACY_ALIAS_SUNSET_HTTP_DATE].
  */
 @Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class PaymentRequiredResponse(
     val error: String = "payment_required",
     val message: String,
@@ -53,13 +55,20 @@ data class PaymentRequiredResponse(
     val reasonSource: String = "",
     val reasonNote: String? = null,
     val service: String = "",
-    // Legacy snake_case aliases (same values as camelCase fields above).
-    val payment_link: String = "",
-    val pay_url: String = "",
-    val amount_due: String = "",
-    val due_date: String = "",
-    val block_reason: String = "",
-    val reason_source: String = "",
+    // Legacy snake_case aliases (same values as camelCase fields above). Null = omit.
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val payment_link: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pay_url: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val amount_due: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val due_date: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val block_reason: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val reason_source: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val reason_note: String? = null,
 )
 
@@ -97,7 +106,8 @@ internal fun normalizeErrorMessage(message: String): String {
 
 fun paymentRequiredResponse(
     paywall: com.gatekeeper.gate.PaywallInfo?,
-    supportContactEmail: String
+    supportContactEmail: String,
+    includeLegacyAliases: Boolean = true,
 ): PaymentRequiredResponse {
     val dateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
     val amountDue = paywall?.amountDue?.stripTrailingZeros()?.toPlainString().orEmpty()
@@ -128,13 +138,13 @@ fun paymentRequiredResponse(
         reasonSource = reasonSource,
         reasonNote = reasonNote,
         service = paywall?.serviceName.orEmpty(),
-        payment_link = payUrl,
-        pay_url = payUrl,
-        amount_due = amountDue,
-        due_date = dueDate,
-        block_reason = blockReason,
-        reason_source = reasonSource,
-        reason_note = reasonNote,
+        payment_link = payUrl.takeIf { includeLegacyAliases },
+        pay_url = payUrl.takeIf { includeLegacyAliases },
+        amount_due = amountDue.takeIf { includeLegacyAliases },
+        due_date = dueDate.takeIf { includeLegacyAliases },
+        block_reason = blockReason.takeIf { includeLegacyAliases },
+        reason_source = reasonSource.takeIf { includeLegacyAliases },
+        reason_note = reasonNote.takeIf { includeLegacyAliases },
     )
 }
 

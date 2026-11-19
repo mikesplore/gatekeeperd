@@ -13,7 +13,7 @@ The companion Scribed document and notification service is at `/home/mike/Develo
 - `src/main/kotlin/com/gatekeeper/Application.kt` — entry point (`serve`/`migrate`/`health-check`/`backfill`), plugin wiring, admin seeding, workers.
 - `src/main/kotlin/com/gatekeeper/config` — typed configuration from environment variables (`AppSettings`, `AppEnvironment`).
 - `src/main/kotlin/com/gatekeeper/plugins` — serialization, monitoring, JWT/CORS, DB/Redis, health, Prometheus `/metrics`, OpenAPI.
-- `src/main/kotlin/com/gatekeeper/api` — shared errors/DTOs (uniform `{error, message, timestamp}`).
+- `src/main/kotlin/com/gatekeeper/api` — shared errors/DTOs (uniform `{error, message, timestamp}`), `ActionResponse`, field-naming / deprecation helpers.
 - `src/main/kotlin/com/gatekeeper/auth` — login, refresh, 2FA, password reset, profile.
 - `src/main/kotlin/com/gatekeeper/rbac` — roles/permissions and fail-closed admin authorization.
 - `src/main/kotlin/com/gatekeeper/admin` — JWT-protected project/service/ops/system routes and application services.
@@ -35,7 +35,7 @@ The companion Scribed document and notification service is at `/home/mike/Develo
 - JWT HMAC256 access tokens (~15 minutes) + refresh tokens (~30 days). Admin routes use `auth-jwt` + RBAC.
 - Payments: Paystack webhooks (HMAC) and M-Pesa Daraja callbacks.
 - Docker via `DOCKER_SOCKET`. Outside `DEV`, `DOCKER_ALLOWED_REGISTRIES` and `DOCKER_ALLOWED_VOLUME_ROOTS` are required.
-- JSON via kotlinx.serialization. Admin DTOs are camelCase. Gate/paywall JSON emits **both** camelCase and legacy snake_case aliases.
+- JSON via kotlinx.serialization. Canonical wire names are camelCase. Legacy snake_case aliases remain on some gate/payment/invoice responses until Nov 2027; clients may send `Prefer: naming=camel` to omit them (see `docs/API.md` field-naming section).
 - Validate input through `InputValidators`; return the uniform error envelope.
 - Public gate routes are unauthenticated. Provider webhooks must verify signatures/tokens. OpenAPI/Swagger defaults off in `PROD` (`ENABLE_API_DOCS`).
 

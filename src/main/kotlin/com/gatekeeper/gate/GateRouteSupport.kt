@@ -1,5 +1,7 @@
 package com.gatekeeper.gate
 
+import com.gatekeeper.api.ApiNaming
+import com.gatekeeper.api.ApiNaming.applyLegacyAliasDeprecationHeaders
 import com.gatekeeper.api.InputValidators
 import com.gatekeeper.api.respondError
 import com.gatekeeper.config.AppSettings
@@ -42,6 +44,7 @@ internal suspend fun ApplicationCall.respondBlocked(gateService: GateApplication
         return
     }
 
+    val includeLegacy = ApiNaming.includeLegacyAliases(this)
     when (result.type) {
         "frontend" -> {
             if (paywall != null) {
@@ -49,10 +52,20 @@ internal suspend fun ApplicationCall.respondBlocked(gateService: GateApplication
                 response.header(HttpHeaders.ContentType, ContentType.Text.Html.withCharset(Charsets.UTF_8).toString())
                 respond(HttpStatusCode.PaymentRequired, PaywallTemplates.htmlBlockWall(paywall, serviceInvoices = serviceInvoices, serviceBillingMode = serviceBillingMode, integrationSettings = integrationSettings))
             } else {
-                respond(HttpStatusCode.PaymentRequired, PaywallTemplates.jsonBlocked(null, integrationSettings))
+                applyLegacyAliasDeprecationHeaders()
+                respond(
+                    HttpStatusCode.PaymentRequired,
+                    PaywallTemplates.jsonBlocked(null, integrationSettings, includeLegacy),
+                )
             }
         }
-        else -> respond(HttpStatusCode.PaymentRequired, PaywallTemplates.jsonBlocked(paywall, integrationSettings))
+        else -> {
+            applyLegacyAliasDeprecationHeaders()
+            respond(
+                HttpStatusCode.PaymentRequired,
+                PaywallTemplates.jsonBlocked(paywall, integrationSettings, includeLegacy),
+            )
+        }
     }
 }
 

@@ -23,6 +23,56 @@ behavior in detail.
 
 ---
 
+## API design conventions
+
+### Domains
+
+| Prefix | Audience | Purpose |
+| --- | --- | --- |
+| `/api/health`, `/api/health/*`, `/metrics` | Ops / probes | Liveness, readiness, Prometheus scrape |
+| `/api/auth/*` | Admin SPA | Login, refresh, 2FA, profile |
+| `/api/gate/*` | nginx / Traefik | Access decisions and paywall bodies |
+| `/api/admin/*` | Admin SPA | Projects, services, deploy, Docker, nginx, payments, RBAC |
+| `/api/customer/*`, `/support/*` | Customer portal | Self-service access and billing |
+| `/api/paystack/*`, `/api/mpesa/*` | Providers | Signed webhooks / callbacks |
+
+Admin routes are JWT + RBAC. Gate and provider webhooks are unauthenticated but constrained by network placement and signature verification.
+
+### Resources vs actions
+
+- **Resources** return the entity (or a page of entities): projects, payments, containers, nginx sites.
+- **Actions** mutate or validate without a natural new resource. Prefer `{ "ok": true, "message": "...", "data": {…} }` (`ActionResponse`) when the outcome is procedural. When an action creates a fetchable resource (payment link, deployment), return that resource shape instead of message-only JSON.
+- List endpoints use `limit` / `offset` (or documented cursors) and include `total` / `hasMore` when paging.
+
+### Errors
+
+All JSON failures use a uniform envelope:
+
+```json
+{ "error": "code_snake", "message": "Human-readable explanation.", "timestamp": "2026-07-28T12:00:00+03:00" }
+```
+
+Optional `data` carries structured details (for example nginx conflict lists). Do not return bare strings for admin or gate JSON errors.
+
+### Field naming and deprecation
+
+Canonical JSON field names are **camelCase** (aligned with admin DTOs and the SPA).
+
+Some gate/paywall and older payment/invoice responses still emit **legacy snake_case aliases** with the same values. Those aliases are deprecated:
+
+- Default responses may include both camelCase and snake_case until **`Fri, 19 Nov 2027 00:00:00 GMT`**.
+- Send `Prefer: naming=camel` to receive camelCase only (aliases omitted).
+- Send `Prefer: naming=legacy` to force dual naming.
+- Responses that still include aliases set `Deprecation: true`, `Sunset: Fri, 19 Nov 2027 00:00:00 GMT`, and a `Link` relation pointing here.
+
+New endpoints must not introduce snake_case wire fields. After the sunset date, aliases will be removed without a further compatibility window.
+
+### Versioning
+
+The HTTP API is unversioned in the path (`/api/...`). Breaking changes require either a compatibility period with dual fields/headers (as above) or an explicit new path/media type. Additive fields are always allowed. Treat OpenAPI + this guide as the contract; regenerate OpenAPI when route inventory changes.
+
+---
+
 ## Authentication
 
 ### POST /api/auth/login
@@ -127,7 +177,7 @@ When `domain` is supplied, Gatekeeperd resolves the configured site by domain, t
 - `200 OK` — project is active, Traefik forwards the request to the client container
 - `402 Payment Required` — project is blocked
   - For `frontend` projects: `Content-Type: text/html`, body is a paywall page
-  - For `backend` projects: `Content-Type: application/json`, body (camelCase preferred; snake_case aliases are also present for legacy clients):
+  - For `backend` projects: `Content-Type: application/json`, body uses camelCase. Legacy snake_case aliases are included by default until the sunset date; send `Prefer: naming=camel` to omit them (see [Field naming and deprecation](#field-naming-and-deprecation)):
     ```json
     {
       "error": "payment_required",
@@ -161,6 +211,7 @@ When `domain` is supplied, Gatekeeperd resolves the configured site by domain, t
 **Notes:**
 - This endpoint must NOT be internet-reachable. Only Traefik on the internal Docker network should call it.
 - Gate authorization reads the current project/service state from PostgreSQL for each request; Redis status entries are not trusted for access decisions. Legacy gate-cache entries are deleted after state changes.
+- Dual-named JSON responses include `Deprecation` / `Sunset` headers while aliases remain.
 
 ### GET /api/gate/auth?project={slug}[&domain={domain}]
 Lightweight gate check for **nginx `auth_request` only**. Returns empty body. The `project` parameter may be a project slug for its default service or a site slug for a service-specific site. Project billing blocks apply to every service; service access blocks apply only to that site's service.
@@ -579,12 +630,15 @@ If pending provider transactions are the only thing reserving the requested bala
 **Response:**
 ```json
 {
+  "paymentLink": "https://paystack.com/pay/abc123",
   "payment_link": "https://paystack.com/pay/abc123"
 }
 ```
 
+`paymentLink` is canonical. `payment_link` is a deprecated alias (omit with `Prefer: naming=camel`).
+
 **Notes:**
-- Uses the project's `amount_due` and `client_email` from the database if not overridden. When `serviceId` is provided, the amount is reserved against that service's Gatekeeper invoice and the payment is attributed to that service. Scribed is not sent payment events; it is called only when Gatekeeper requests a document.
+- Uses the project's amount due and client email from the database if not overridden. When `serviceId` is provided, the amount is reserved against that service's Gatekeeper invoice and the payment is attributed to that service. Scribed is not sent payment events; it is called only when Gatekeeper requests a document.
 - Creates a pending `payments` row with the Paystack reference.
 - The client pays via the returned link. After successful payment, Paystack sends a webhook to `/api/paystack/webhook`, which activates the project.
 
@@ -1435,17 +1489,17 @@ All error responses return JSON with a consistent shape:
 
 The `data` field is omitted when an error has no additional structured context. Expected application errors and unhandled exceptions are translated through the global Ktor `StatusPages` handler into this envelope. Payment-required gate responses and protocol-specific provider acknowledgments retain their documented response formats.
 
-Payment-required responses for blocked backend projects extend this format:
+Payment-required responses for blocked backend projects extend this format (camelCase canonical; snake_case aliases may also be present until sunset):
 
 ```json
 {
   "error": "payment_required",
   "message": "Access has been temporarily paused.",
   "timestamp": "2026-07-28T12:00:00+03:00",
-  "payment_link": "https://paystack.com/pay/xxxx",
-  "block_reason": "manual_hold",
-  "reason_source": "service",
-  "reason_note": "Maintenance requested by the customer",
+  "paymentLink": "https://paystack.com/pay/xxxx",
+  "blockReason": "manual_hold",
+  "reasonSource": "service",
+  "reasonNote": "Maintenance requested by the customer",
   "service": "frontend",
   "contact": "support@gatekeeper.local"
 }
@@ -1476,7 +1530,7 @@ Common error codes:
 
 2. **Gate check (client-side):** If you are building a frontend that needs to check its own status, call `/api/gate/check?project={slug}` directly. If it returns 200, proceed. If 402, show the response body (HTML or JSON) to the user.
 
-3. **Payment initialization:** Call `POST /api/admin/projects/{slug}/payment/initialize` with the client's email. Redirect the user to the returned `payment_link`. After payment, the webhook will activate the project automatically.
+3. **Payment initialization:** Call `POST /api/admin/projects/{slug}/payment/initialize` with the client's email. Redirect the user to the returned `paymentLink`. After payment, the webhook will activate the project automatically.
 
 4. **Polling for status:** After a payment is completed, poll `/api/admin/projects/{slug}` or `/api/gate/check?project={slug}` every few seconds to see the status change from `blocked` to `active`. The webhook typically processes within 1-5 seconds.
 

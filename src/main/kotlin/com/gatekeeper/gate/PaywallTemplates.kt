@@ -162,8 +162,12 @@ object PaywallTemplates {
         )
     }
 
-    fun jsonBlocked(paywall: PaywallInfo?, integrationSettings: AppSettings.IntegrationSettings): PaymentRequiredResponse =
-        paymentRequiredResponse(paywall, integrationSettings.supportContactEmail)
+    fun jsonBlocked(
+        paywall: PaywallInfo?,
+        integrationSettings: AppSettings.IntegrationSettings,
+        includeLegacyAliases: Boolean = true,
+    ): PaymentRequiredResponse =
+        paymentRequiredResponse(paywall, integrationSettings.supportContactEmail, includeLegacyAliases)
 
     private fun pageShell(title: String, theme: String, body: String): String = """
 <!DOCTYPE html>
