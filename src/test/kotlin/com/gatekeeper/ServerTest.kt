@@ -6,6 +6,7 @@ import com.gatekeeper.plugins.configureSerialization
 import com.gatekeeper.plugins.HealthDependencyStatus
 import com.gatekeeper.plugins.HealthReadinessResponse
 import com.gatekeeper.plugins.respondReadiness
+import com.gatekeeper.plugins.configureMonitoring
 import io.ktor.server.application.install
 import io.ktor.server.auth.Authentication
 import io.ktor.server.auth.authenticate
@@ -14,6 +15,7 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.respond
+import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
@@ -54,6 +56,37 @@ class ServerTest {
         assertEquals(HttpStatusCode.NotFound, client.get("/openapi.yaml").status)
         assertEquals(HttpStatusCode.NotFound, client.get("/openapi.json").status)
         assertEquals(HttpStatusCode.NotFound, client.get("/swagger").status)
+    }
+
+    @Test
+    fun `not found response does not echo requested path`() = testApplication {
+        application {
+            configureSerialization()
+            configureMonitoring()
+        }
+
+        val response = client.get("/api/private-token-path")
+        assertEquals(HttpStatusCode.NotFound, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body.contains("No route matches this request"))
+        assertTrue(!body.contains("private-token-path"))
+    }
+
+    @Test
+    fun `malformed request response does not expose parser detail`() = testApplication {
+        application {
+            configureSerialization()
+            configureMonitoring()
+            routing {
+                get("/bad-request") { throw BadRequestException("malformed body includes customer@example.com") }
+            }
+        }
+
+        val response = client.get("/bad-request")
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body.contains("The request could not be parsed"))
+        assertTrue(!body.contains("customer@example.com"))
     }
 
     @Test

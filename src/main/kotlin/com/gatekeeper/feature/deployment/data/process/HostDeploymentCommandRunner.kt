@@ -7,6 +7,8 @@ import com.gatekeeper.infrastructure.ProcessRunnerImpl
 import kotlinx.coroutines.CancellationException
 import java.nio.file.Path
 
+private const val DEPLOYMENT_COMMAND_TIMEOUT_MILLIS = 6 * 60 * 60 * 1000L
+
 class HostDeploymentCommandRunner(
     private val processRunner: ProcessRunner = ProcessRunnerImpl()
 ) : DeploymentCommandRunner {
@@ -24,7 +26,7 @@ class HostDeploymentCommandRunner(
                 workingDirectory = directory,
                 environment = environment,
                 stdin = stdin,
-                timeoutMillis = Long.MAX_VALUE,
+                timeoutMillis = DEPLOYMENT_COMMAND_TIMEOUT_MILLIS,
                 onOutput = onOutput,
                 checkCancelled = checkCancelled
             )

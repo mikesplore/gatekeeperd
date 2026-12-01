@@ -7,7 +7,10 @@ restore access. The admin dashboard is maintained in the separate
 
 ## First VPS install
 
-The VPS needs an existing PostgreSQL database and Redis instance, plus an application
+This is a runtime provisioner, not a complete data-service installer: create and
+secure PostgreSQL and Redis first, and verify both are reachable from the VPS. The
+script preserves those external data services and does not install or initialize them.
+The VPS also needs an application
 environment file with their connection details and the required JWT/payment settings.
 The setup script provisions the Gatekeeperd runtime, Java, Docker, Nginx, TLS, systemd,
 downloads the successful CI artifact, checks application readiness, and performs the
@@ -81,8 +84,16 @@ configuration issue before retrying.
 
 ## Local development
 
-Copy `.env.example` to `.env`, configure reachable PostgreSQL and Redis instances,
-then run:
+Install Java 21 and provide reachable PostgreSQL and Redis instances (the repository
+does not include a compose stack). Create a database and user, then copy `.env.example`
+to `.env` and set `DB_URL`, `DB_USER`, `DB_PASSWORD`, `REDIS_HOST`, `GATEKEEPERD_SELF_DOMAIN`,
+`JWT_SECRET`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` for your local services. The first
+server startup applies pending Flyway migrations and seeds the initial admin only when
+the `users` table is empty. When running Redis in a container, remember that `redis`
+is only a valid host from containers on the same network; use `localhost` or the
+reachable service address when running Gradle directly on your machine.
+
+Then run:
 
 ```bash
 ./gradlew run

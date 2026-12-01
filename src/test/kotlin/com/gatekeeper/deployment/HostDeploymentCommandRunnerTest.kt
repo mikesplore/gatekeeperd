@@ -1,6 +1,8 @@
 package com.gatekeeper.deployment
 
 import com.gatekeeper.feature.deployment.data.process.HostDeploymentCommandRunner
+import com.gatekeeper.core.ports.ProcessResult
+import com.gatekeeper.core.ports.ProcessRunner
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -36,5 +38,36 @@ class HostDeploymentCommandRunnerTest {
     @Test
     fun `output returns command stdout`() {
         assertEquals("revision", runner.output(listOf("sh", "-c", "printf revision"), Path.of(".")))
+    }
+
+    @Test
+    fun `streamed deployment commands use a finite timeout`() {
+        var timeout = Long.MAX_VALUE
+        val processRunner = object : ProcessRunner {
+            override fun run(
+                command: List<String>,
+                workingDirectory: Path?,
+                environment: Map<String, String>,
+                stdin: String?
+            ) = ProcessResult(0, "", "")
+
+            override fun runStreaming(
+                command: List<String>,
+                workingDirectory: Path?,
+                environment: Map<String, String>,
+                stdin: String?,
+                timeoutMillis: Long,
+                onOutput: (String) -> Unit,
+                checkCancelled: () -> Unit
+            ): ProcessResult {
+                timeout = timeoutMillis
+                return ProcessResult(0, "", "")
+            }
+        }
+        val boundedRunner = HostDeploymentCommandRunner(processRunner)
+
+        boundedRunner.run(listOf("docker", "build"), Path.of("."), checkCancelled = {})
+
+        assertEquals(6 * 60 * 60 * 1000L, timeout)
     }
 }

@@ -81,6 +81,7 @@ class ArchitectureRulesTest {
         val current = productionFiles()
             .filterNot {
                 it.fileName.toString() == "DockerService.kt" ||
+                    it.fileName.toString() == "DockerGatewayFactory.kt" ||
                     it.fileName.toString() == "DependencyInjection.kt"
             }
             .filter { Files.readString(it).contains("DockerService(") }

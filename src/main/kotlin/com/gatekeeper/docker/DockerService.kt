@@ -24,58 +24,12 @@ import com.gatekeeper.config.AppSettings
 import com.gatekeeper.core.ports.ProcessRunner
 import com.gatekeeper.infrastructure.ProcessRunnerImpl
 import java.io.File
-import java.security.MessageDigest
 import java.util.stream.Collectors
 import com.github.dockerjava.api.async.ResultCallback
 
 private val logger = LoggerFactory.getLogger("com.gatekeeper.docker.DockerService")
 
 data class CreatedContainer(val id: String, val info: ContainerInfo)
-
-internal fun generatedImageVolumeName(containerName: String, containerPath: String): String {
-    fun token(raw: String, fallback: String, limit: Int): String = raw.lowercase()
-        .replace(Regex("[^a-z0-9_.-]+"), "-")
-        .trim('-', '.', '_')
-        .take(limit)
-        .trimEnd('-', '.', '_')
-        .ifBlank { fallback }
-
-    val container = token(containerName, "container", 36)
-    val mount = token(containerPath.substringAfterLast('/'), "data", 8)
-    val digest = MessageDigest.getInstance("SHA-256")
-        .digest("$containerName:$containerPath".toByteArray(Charsets.UTF_8))
-        .take(4)
-        .joinToString("") { "%02x".format(it) }
-    return "gk-$container-$mount-$digest".take(63)
-}
-
-/** Cleans up only after create returned an identity for the resource this operation owns. */
-internal fun <Handle, Result> createContainerWithCleanup(
-    beforeCreate: () -> Unit = {},
-    create: () -> Handle,
-    start: (Handle) -> Unit,
-    inspect: (Handle) -> Result,
-    remove: (Handle) -> Unit
-): Result {
-    beforeCreate()
-    var created: Handle? = null
-    try {
-        created = create()
-        start(created)
-        return inspect(created)
-    } catch (failure: Throwable) {
-        val ownedContainer = created
-        if (ownedContainer != null) {
-            try {
-                remove(ownedContainer)
-            } catch (cleanupFailure: Throwable) {
-                if (cleanupFailure !== failure) failure.addSuppressed(cleanupFailure)
-                logger.warn("Could not remove container created by failed operation", cleanupFailure)
-            }
-        }
-        throw failure
-    }
-}
 
 class DockerService(
     dockerSocketPath: String,
@@ -833,26 +787,4 @@ class DockerService(
             networks = container.networkSettings?.networks?.keys?.sorted().orEmpty()
         )
     }
-}
-
-object DockerGatewayFactory {
-    fun create(settings: AppSettings.DockerSettings, processRunner: ProcessRunner): DockerGateway {
-        val docker = DockerService(settings.socket, settings, processRunner)
-        return try {
-            docker.verifyAvailability()
-            docker.createNetworkIfMissing(settings.internalNetwork)
-            docker
-        } catch (failure: Exception) {
-            docker.close()
-            logger.warn("Docker is unavailable; continuing in degraded mode", failure)
-            UnavailableDockerGateway
-        }
-    }
-}
-
-private object UnavailableDockerGateway : DockerGateway {
-    override val available: Boolean = false
-    override fun containerHealth(containerNameOrId: String): String = throw IllegalStateException("Docker is unavailable")
-    override fun dockerHealthStatus(containerNameOrId: String): String? = throw IllegalStateException("Docker is unavailable")
-    override fun close() = Unit
 }

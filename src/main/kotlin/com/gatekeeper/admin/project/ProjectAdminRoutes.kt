@@ -126,13 +126,16 @@ fun Application.configureProjectAdminRoutes() {
                     return@get
                 }.items
                 val adjustments = call.application.get<ProjectAdjustmentStore>().findByProjectId(project.id)
-                val auditLog = auditRepository.findByProjectId(project.id)
+                val auditLog = auditRepository.findByProjectId(project.id).map { it.toResponse() }
+                val includeLegacy = com.gatekeeper.api.ApiNaming.includeLegacyAliases(call)
+                with(com.gatekeeper.api.ApiNaming) { call.applyLegacyAliasDeprecationHeaders() }
                 call.respond(
                     ProjectDetailResponse(
                         project = project.toResponse(call.application.get<ProjectBalanceAdapter>().financials(project)),
                         payments = payments.map { it.toResponse() },
-                        audit_log = auditLog.map { it.toResponse() },
-                        adjustments = adjustments.map { it.toResponse() }
+                        auditLog = auditLog,
+                        adjustments = adjustments.map { it.toResponse() },
+                        audit_log = auditLog.takeIf { includeLegacy }
                     )
                 )
             }

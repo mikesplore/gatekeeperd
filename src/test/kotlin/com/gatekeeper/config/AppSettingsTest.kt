@@ -3,8 +3,16 @@ package com.gatekeeper.config
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class AppSettingsTest {
+    @Test
+    fun `example environment template supplies required self domain`() {
+        val template = java.io.File(".env.example").readText()
+        assertTrue(Regex("(?m)^GATEKEEPERD_SELF_DOMAIN=.+$").containsMatchIn(template))
+        assertFalse(Regex("(?m)^APP_ENV=").containsMatchIn(template))
+    }
     @Test
     fun `environment overrides dotenv values`() {
         val settings = AppSettings.fromEnv(

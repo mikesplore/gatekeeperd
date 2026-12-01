@@ -54,6 +54,21 @@ All JSON failures use a uniform envelope:
 
 Optional `data` carries structured details (for example nginx conflict lists). Do not return bare strings for admin or gate JSON errors.
 
+Malformed JSON and content transformation failures return a generic `400` message
+(`The request could not be parsed` or `The request body could not be parsed`). Parser
+details are logged server-side and are not returned to clients. Unmatched routes return
+`404` with `No route matches this request`; the response does not echo the requested
+path.
+
+### Conventions for client authors
+
+- **Contract sources.** `src/main/resources/openapi/openapi.yaml` is authoritative for request and response schemas, error responses and required permissions (`x-permissions`). `openapi.json` is generated from it. This guide explains behavior the schema cannot.
+- **Timestamps** are ISO-8601 with an explicit offset, normally `+03:00` (`Africa/Nairobi`), for example `2026-07-28T12:00:00+03:00`. Dates (`dueDate`) are `YYYY-MM-DD`. Request timestamps that accept a local time (cash `paidAt`) are documented where used.
+- **Money** is a JSON number on admin DTOs and a decimal string on invoice endpoints; every money field has a `currency` beside it.
+- **Paging.** Paged responses carry `limit`, `offset`, `total` where the total is known, and `hasMore` where the endpoint documents it. Collection keys differ per endpoint (`projects`, `payments`, `entries`, `items`, `containers`, `sites`). Endpoints documented as returning a bare array are not paged.
+- **Auth failures.** `401 unauthorized` means the access token is missing, invalid or expired; refresh once and retry. `403 insufficient_permissions` means the role lacks a permission; it carries no refresh hint. `503 revocation_check_unavailable` means token revocation could not be checked.
+- **Rate limits** return `429` and, where noted, a `Retry-After` header holding integer seconds.
+
 ### Field naming and deprecation
 
 Canonical JSON field names are **camelCase** (aligned with admin DTOs and the SPA).
@@ -76,7 +91,7 @@ The HTTP API is unversioned in the path (`/api/...`). Breaking changes require e
 ## Authentication
 
 ### POST /api/auth/login
-Get a JWT access token for admin endpoints and set a refresh cookie.
+Get a JWT access token for admin endpoints and set a refresh cookie, or start a two-factor challenge.
 
 **Request:**
 ```json
@@ -86,22 +101,56 @@ Get a JWT access token for admin endpoints and set a refresh cookie.
 }
 ```
 
-**Response:**
+**Response (no two-factor):**
 ```json
 {
   "token": "eyJhbGciOiJIUzI1NiJ9...",
-  "refreshToken": "opaque-refresh-token"
+  "refreshToken": "opaque-refresh-token",
+  "requiresTwoFactor": false,
+  "challengeToken": null
 }
 ```
 
-Also sets HttpOnly cookie `gk_admin_refresh` (`Path=/api/auth`, `SameSite=Strict`, `Secure` in PROD, 30-day TTL).
+**Response (account has TOTP enabled):** no tokens are issued and no cookie is set.
+```json
+{
+  "token": "",
+  "refreshToken": "",
+  "requiresTwoFactor": true,
+  "challengeToken": "opaque-challenge-token"
+}
+```
+`challengeToken` is valid for 5 minutes. Send it to `POST /api/auth/2fa/verify`. Clients must branch on `requiresTwoFactor`, not on empty strings.
+
+Also sets HttpOnly cookie `gk_admin_refresh` (`Path=/api/auth`, `SameSite=Strict`, `Secure` in PROD, 30-day TTL) when tokens are issued.
+
+**Errors:**
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_request` | Body unparsable, email or password missing, or email malformed. |
+| 400 | `invalid_credentials` | Unknown email or wrong password. Deliberately not `401`, so a login failure is never mistaken for an expired session. |
+| 403 | `user_suspended` | Password was correct but the account is inactive. |
+| 429 | `login_rate_limited` | More than 10 attempts per email or per client IP in 15 minutes. `Retry-After` is integer seconds (`900`, the window length). |
+| 503 | `redis_unavailable` | Rate-limit or refresh-token storage is down; retry later. Also returned by refresh. |
+
+A successful login clears the per-email attempt counter.
 
 **Notes:**
 - On first startup, if no users exist, an admin is created from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.
 - If those env vars are missing on a fresh database, no admin user is created and login will fail until you set them and restart.
 - Access token expires in 15 minutes. Prefer keeping it in memory only; refresh via cookie.
-- `refreshToken` remains in the JSON body for compatibility; browser clients should rely on the cookie.
+- `refreshToken` remains in the JSON body for compatibility; browser clients should rely on the cookie. Native clients must store it securely and send it in the refresh body.
 - Include the access token in `Authorization: Bearer <token>` for protected routes.
+
+### POST /api/auth/2fa/verify
+Completes a two-factor sign-in. Public (no JWT).
+
+**Request:** `{ "challengeToken": "...", "code": "123456" }`. `code` is a TOTP code or an unused recovery code (a recovery code is consumed when accepted).
+
+**Response:** identical to a successful login: `{ "token", "refreshToken", "requiresTwoFactor": false, "challengeToken": null }`, and the refresh cookie is set. The challenge token is single use once it succeeds; after a wrong code it stays valid until its 5-minute expiry so the user can retry.
+
+**Errors:** `401 invalid_two_factor_challenge` (missing, unknown or expired challenge), `401 invalid_two_factor_code` (wrong code), `429 two_factor_locked` (5 failed codes lock the account's two-factor sign-in for 15 minutes; no `Retry-After` header is sent).
 
 ### POST /api/auth/refresh
 Rotate the refresh credential and issue a new access JWT.
@@ -110,22 +159,32 @@ Accepts either:
 - JSON `{ "refreshToken": "..." }`, or
 - the `gk_admin_refresh` cookie (credentialed request). Cookie-only refresh requires `Origin`/`Referer` to match `CORS_ALLOWED_ORIGINS`.
 
-**Response:** same shape as login (`token` + `refreshToken`), and refreshes the HttpOnly cookie.
+**Response:** same shape as login (`token`, `refreshToken`, `requiresTwoFactor: false`, `challengeToken: null`). The presented refresh token is invalidated; always persist the new one. The HttpOnly cookie is refreshed too.
+
+**Errors:** `401 invalid_refresh_token` (missing, unknown, expired or already rotated), `403 invalid_refresh_origin`, `503 redis_unavailable`.
 
 ### POST /api/auth/revoke-refresh
-Deletes the refresh token (body and/or cookie) and clears `gk_admin_refresh`.
+Deletes the refresh token (body and/or cookie) and clears `gk_admin_refresh`. Idempotent: always `200 { "status": "refresh_revoked" }`, even for an unknown token.
 
 ### GET /api/auth/me
-Get the authenticated admin user's profile (JWT required).
+Get the authenticated admin user's profile and effective permissions (JWT required).
 
 **Response:**
 ```json
 {
   "email": "admin@gatekeeper.local",
   "role": "admin",
-  "createdAt": "2026-07-28T12:00:00+03:00"
+  "displayName": "Admin",
+  "avatarUrl": "https://www.gravatar.com/avatar/...",
+  "totpEnabled": true,
+  "createdAt": "2026-07-28T12:00:00+03:00",
+  "permissions": ["projects.read", "projects.manage", "payments.read"]
 }
 ```
+
+- `permissions` is the complete list of permission codes (`resource.action`) the current role grants. Roles flagged super-admin (the built-in `admin` role) receive every code in the catalog, so clients can rely on this list alone and do not need to special-case `admin`. The list is empty when the account or its role is inactive. Fetch it again after sign-in and after a refresh; role changes apply at once on the server.
+- `displayName` and `avatarUrl` may be empty or absent; `totpEnabled` always is present.
+- Errors: `401 unauthorized`, `404 user_not_found`.
 
 ---
 
@@ -359,33 +418,46 @@ Some combined operations require multiple permissions. For example, project setu
 Searches customers, projects, services, and domain records. Requires `projects.read`; each result category is included only when the user also has its corresponding read permission. Domain results include service bindings, project domains, active Nginx sites, and managed or manual Nginx configs so stale ownership can be located.
 
 ### GET /api/admin/projects
-List all projects with their status, client info, and due dates.
+List projects with their status, client info, and due dates. Returns a page object (requires `projects.read`).
+
+**Query parameters (all optional):**
+- `search` — case-insensitive match on name, slug, domain or customer name.
+- `status` — exact match: `active`, `blocked` (automatic overdue block) or `manual_block` (administrator block). To show every blocked project request both values. Overdue-but-not-yet-blocked projects are listed by `GET /api/admin/projects/overdue`.
+- `limit` — 1–500, default `500`.
+- `offset` — default `0`.
 
 **Response:**
 ```json
-[
-  {
-    "id": "uuid",
-    "slug": "acme-corp",
-    "name": "Acme Corp",
-    "domain": "acme.com",
-    "status": "active",
-    "blockReason": null,
-    "deploymentMode": "developer_hosted",
-    "serviceMode": "development",
-    "lifecycleStatus": "active",
-    "clientName": "John Doe",
-    "clientEmail": "john@acme.com",
-    "paystackCustomerCode": "CUS_xxx",
-    "amountDue": 5000.00,
-    "currency": "KES",
-    "dueDate": "2026-08-01",
-    "gracePeriodDays": 3,
-    "createdAt": "2026-07-28T12:00:00+03:00",
-    "updatedAt": "2026-07-28T12:00:00+03:00"
-  }
-]
+{
+  "projects": [
+    {
+      "id": "uuid",
+      "slug": "acme-corp",
+      "name": "Acme Corp",
+      "domain": "acme.com",
+      "status": "active",
+      "blockReason": null,
+      "deploymentMode": "developer_hosted",
+      "serviceMode": "development",
+      "lifecycleStatus": "active",
+      "clientName": "John Doe",
+      "clientEmail": "john@acme.com",
+      "paystackCustomerCode": "CUS_xxx",
+      "amountDue": 5000.00,
+      "currency": "KES",
+      "dueDate": "2026-08-01",
+      "gracePeriodDays": 3,
+      "createdAt": "2026-07-28T12:00:00+03:00",
+      "updatedAt": "2026-07-28T12:00:00+03:00"
+    }
+  ],
+  "total": 1,
+  "limit": 500,
+  "offset": 0
+}
 ```
+
+`total` is the number of projects matching the filters, before paging.
 
 ### GET /api/admin/projects/{slug}
 Get single project details + payment history + audit log.
@@ -408,7 +480,7 @@ Project responses include independent `deploymentMode`, `serviceMode`, `lifecycl
       "createdAt": "2026-07-28T11:00:00"
     }
   ],
-  "audit_log": [
+  "auditLog": [
     {
       "id": "uuid",
       "projectId": "uuid",
@@ -417,9 +489,12 @@ Project responses include independent `deploymentMode`, `serviceMode`, `lifecycl
       "reason": "payment_received via webhook",
       "createdAt": "2026-07-28T12:00:00+03:00"
     }
-  ]
+  ],
+  "adjustments": []
 }
 ```
+
+`auditLog` is canonical. `audit_log` is a deprecated alias carrying the same entries (it is `null` with `Prefer: naming=camel`). `adjustments` lists billing adjustments (`id`, `projectId`, `type`, `amount`, `reason`, `actor`, `createdAt`).
 
 ### Project setup flow
 
@@ -511,7 +586,7 @@ Add a service domain binding. Accepts `domain`, optional `serviceId` (omitted se
 
 #### POST /api/admin/project-setup/projects/{projectId}/deploy?serviceId={uuid}
 
-Queue a deployment from the saved desired configuration and current commit on its configured Git ref. `serviceId` is optional and defaults to the project's default service. The deployment history trigger is `manual_latest_commit`. Returns `202 Accepted` with `{ "deploymentId": "<uuid>", "status": "queued" }`.
+Queue a deployment from the saved desired configuration and current commit on its configured Git ref. `serviceId` is optional and defaults to the project's default service. The deployment history trigger is `manual_latest_commit`. `serviceId` is a query parameter; this route has no request body. Returns `202 Accepted` with `{ "deploymentId": "<uuid>", "status": "queued" }`. Errors: `400 invalid_service_id`, `404 project_not_found` / `service_not_found`, `409 source_runtime_required` / `deployment_not_queued`.
 
 ### GET /api/admin/projects/{slug}/overview
 
@@ -519,11 +594,25 @@ Returns sectioned project state: `accessLifecycle`, `desiredConfiguration`, `cur
 
 ### GET /api/admin/projects/{slug}/deployments/history
 
-Returns canonical deployment history for a project (optional `environment`, default `production`). Optional `serviceId` filters the list to one service owned by the project. Each item includes source commit, image digest, trigger metadata, status, readiness result, failure reason, credential and secret-set ID/version references, and available `rollback`, `redeploy`, `cancel`, `delete`, or `referenced` actions. `delete` is available for terminal deployments that are safe to clean up. `referenced` means deleting the deployment will clear predecessor and rollback-target links from other history rows, so the deleted version can no longer be selected for rollback. Redeploy is available for active deployments and the latest failed attempt for each service. It never returns encrypted payloads or plaintext values. Actor is `null` until deployments store a separate authenticated actor field.
+Returns canonical deployment history for a project as `{ "projectId", "environment", "items": [...] }` (not paged; newest first; optional `environment`, default `production`). Optional `serviceId` filters the list to one service owned by the project. Each item carries `routingRole` (`active`, `standby`, `pending`, `retired` or `inactive`, derived from `status`: `active` serves traffic, `standby` is a `ready` candidate that has not been cut over, `pending` is queued or being built/checked, `retired` is `superseded` or `rolled-back`, `inactive` is `failed` or `cancelled`), `cutoverState`, runtime details (`runtimeContainerName`, `runtimeHostPort`, `runtimePorts`, and live `runtimePresent`/`runtimeState`/`restartCount` when Docker is reachable) and an `actions` array. Each item also includes source commit, image digest, trigger metadata, status, readiness result, failure reason, credential and secret-set ID/version references, and available `rollback`, `redeploy`, `cancel`, `delete`, or `referenced` actions. `delete` is available for terminal deployments that are safe to clean up. `referenced` means deleting the deployment will clear predecessor and rollback-target links from other history rows, so the deleted version can no longer be selected for rollback. Redeploy is available for active deployments and the latest failed attempt for each service. It never returns encrypted payloads or plaintext values. Actor is `null` until deployments store a separate authenticated actor field.
+
+`GET /api/admin/deployment-history?limit={1..100, default 50}&offset={n}` returns the same fields across all projects as `{ "items", "total", "limit", "offset" }`, adding `projectId` and `projectSlug` per item and the booleans `canRedeploy`, `canRollback` and `canCancel` instead of an `actions` array.
+
+Deployment status values: `queued`, `building`, `starting`, `health-checking`, `ready`, `active`, `superseded`, `failed`, `cancelled`, `rolled-back`. `rollback` is offered only for a `superseded` deployment while another deployment of the same service is `active`.
+
+#### Deployment actions
+
+All three take no request body, are production-only, and require `deployments.manage`.
+
+- `POST /api/admin/projects/{slug}/deployments/{id}/redeploy` — `202 { "deploymentId": "<new id>", "status": "queued" }`; `409 redeploy_unavailable` unless `canRedeploy`.
+- `POST /api/admin/projects/{slug}/deployments/{id}/rollback` — `202 { "deploymentId": "<new id>", "status": "queued" }`. The id is the new rollback deployment, not the target; `409 rollback_unavailable` unless `canRollback`.
+- `POST /api/admin/projects/{slug}/deployments/{id}/cancel` — `200 { "deploymentId": "<id>", "status": "cancelled" }`; `409 deployment_cancel_unavailable` once cutover has begun.
+
+Poll the history endpoint to follow the new deployment.
 
 ### GET /api/admin/projects/{slug}/deployments/{id}/diagnostics
 
-Returns the deployment status, current step, error message, and the most recent 16,000 characters of deployment output. Output is redacted against resolved deployment environment values and GitHub installation tokens before it is shown. Before a failed or unstable candidate is removed, Gatekeeperd appends its Docker state, restart count, exit code, OOM-kill flag, Docker error, timestamps, recent Docker health-check output, and up to 100 stdout/stderr log lines. This can distinguish common causes such as OOM kills, process exit codes, and failed Docker health checks; Docker may report some fields as unavailable after an automatic restart. Use this endpoint to inspect clone, image build/pull, readiness, candidate startup, and cutover failures; the project deployment history UI loads it when a failed attempt is expanded.
+Returns `{ "deploymentId", "status", "step", "errorMessage", "logs" }`: the deployment status, current step, error message, and the most recent 16,000 characters of deployment output as one plain-text string (no timestamps or structure; the Docker state, exit code and health-check lines described below are appended as plain text). Output is redacted against resolved deployment environment values and GitHub installation tokens before it is shown. Before a failed or unstable candidate is removed, Gatekeeperd appends its Docker state, restart count, exit code, OOM-kill flag, Docker error, timestamps, recent Docker health-check output, and up to 100 stdout/stderr log lines. This can distinguish common causes such as OOM kills, process exit codes, and failed Docker health checks; Docker may report some fields as unavailable after an automatic restart. Use this endpoint to inspect clone, image build/pull, readiness, candidate startup, and cutover failures; the project deployment history UI loads it when a failed attempt is expanded.
 
 ### DELETE /api/admin/projects/{slug}/deployments/{id}
 
@@ -584,14 +673,20 @@ Archive a project (soft delete). Sets `deleted_at`, blocks gating, and **preserv
 - Writes an audit log entry with action `project_archived`.
 
 ### POST /api/admin/projects/{slug}/block
-Manually block a project. The supplied `reason` is stored as the optional `manual_hold` note, and this project-level reason is shown for every service under the project.
+Manually block a project (`manual_block`). The block applies to every service under the project.
 
 **Request:**
 ```json
 {
-  "reason": "Client requested suspension"
+  "reason": "Client requested suspension",
+  "blockReasonCode": "suspended_by_request",
+  "blockReasonNote": "Suspended at the client's request until 1 Oct."
 }
 ```
+
+- `reason` (required, non-blank) — audit reason recorded on the `blocked` audit entry.
+- `blockReasonCode` (optional) — `payment`, `manual_hold` (default), `abuse_tos`, `suspended_by_request` or `other`. Unknown values return `400 invalid_block_reason_code`.
+- `blockReasonNote` (optional, max 500 characters) — note stored with the block; defaults to `reason`. When omitted, `reason` itself must be at most 500 characters. Violations return `400 invalid_block_reason_note`.
 
 **Response:**
 ```json
@@ -602,18 +697,13 @@ Manually block a project. The supplied `reason` is stored as the optional `manua
 ```
 
 **Notes:**
-- Immediately invalidates Redis cache so the gate starts returning 402 within seconds.
+- Immediately invalidates the gate cache so the gate starts returning 402 within seconds.
 - Writes an `audit_log` entry with action `blocked`.
 
 ### POST /api/admin/projects/{slug}/unblock
 Manually unblock a project (set back to active).
 
-**Request:**
-```json
-{
-  "reason": "Payment received manually"
-}
-```
+**Request:** `{ "reason": "Payment received manually" }`. Only `reason` (required, non-blank) is accepted; there is no note field on unblock.
 
 **Response:**
 ```json
@@ -624,22 +714,21 @@ Manually unblock a project (set back to active).
 ```
 
 **Notes:**
-- Immediately invalidates Redis cache so the gate starts returning 200 within seconds.
+- Immediately invalidates the gate cache so the gate starts returning 200 within seconds.
 - Writes an `audit_log` entry with action `unblocked`.
 
-### POST /api/admin/projects/{slug}/payment/initialize
-Generate a Paystack payment link for a project.
+### POST /api/admin/projects/{slug}/services/{serviceId}/payment/initialize
+Generate a Paystack payment link for one service of a project (requires `payments.manage`). There is no project-level initialize route; payments are always attributed to a service.
 
 **Request:**
 ```json
 {
   "email": "john@acme.com",
-  "amount": 2500.00,
-  "serviceId": "service-uuid"
+  "amount": 2500.00
 }
 ```
 
-`amount` is optional and defaults to the full available balance. Partial amounts are supported; the server rejects amounts above the available balance, including amounts already reserved by pending payments.
+`email` must be present (an empty string uses the customer email on file). `amount` is optional and defaults to the full available balance. Partial amounts are supported; the server rejects amounts above the available balance, including amounts already reserved by pending payments.
 
 If pending provider transactions are the only thing reserving the requested balance, Gatekeeperd verifies them with the provider before rejecting a retry. Confirmed or abandoned transactions update the available balance immediately; transactions still pending remain reserved.
 
@@ -651,10 +740,12 @@ If pending provider transactions are the only thing reserving the requested bala
 }
 ```
 
-`paymentLink` is canonical. `payment_link` is a deprecated alias (omit with `Prefer: naming=camel`).
+`paymentLink` is canonical. `payment_link` is a deprecated alias (`null` with `Prefer: naming=camel`).
+
+**Errors:** `400 invalid_request` / `invalid_payment_amount` / `invalid_service_id`, `404`, `409` (balance reserved or nothing due), `429`, `502 paystack_error`, `503`.
 
 **Notes:**
-- Uses the project's amount due and client email from the database if not overridden. When `serviceId` is provided, the amount is reserved against that service's Gatekeeper invoice and the payment is attributed to that service. Scribed is not sent payment events; it is called only when Gatekeeper requests a document.
+- The amount is reserved against that service's Gatekeeper invoice and the payment is attributed to that service. Scribed is not sent payment events; it is called only when Gatekeeper requests a document.
 - Creates a pending `payments` row with the Paystack reference.
 - The client pays via the returned link. After successful payment, Paystack sends a webhook to `/api/paystack/webhook`, which activates the project.
 
@@ -671,7 +762,7 @@ If pending provider transactions are the only thing reserving the requested bala
 Scribed is a document processor only. Gatekeeper owns payment records, invoice balances, and access decisions; Scribed does not receive payment webhooks or ledger synchronization events.
 
 ### GET /api/admin/projects/{slug}/audit
-Get audit log for a project.
+Get the audit log for a project. A bare array (not paged), newest first.
 
 **Response:**
 ```json
@@ -688,21 +779,60 @@ Get audit log for a project.
 ```
 
 ### GET /api/admin/audit
-Get the most recent audit log entries across all projects (JWT required).
+Get audit entries across all projects, paged (requires `audit.read`). Always a page object.
 
-**Query parameters:**
-- `limit` (optional, default `100`, max `500`) — number of entries to return
+**Query parameters (all optional):** `limit` (1–500, default `50`), `offset` (default `0`), `q` (free text), `action` (exact action), `sort` (default `createdAt`), `direction` (`asc` or `desc`, default `desc`).
 
-**Response:** Same array format as project audit log above.
+**Response:**
+```json
+{
+  "entries": [ { "id": "uuid", "projectId": "uuid", "action": "blocked", "actor": "admin@example.com", "reason": "Client requested", "createdAt": "2026-07-28T12:00:00+03:00" } ],
+  "total": 120,
+  "limit": 50,
+  "offset": 0,
+  "hasMore": true
+}
+```
 
 ### GET /api/admin/payments
-List all payments across projects with filters and pagination (JWT required).
+List payments across projects, paged (requires `payments.read`).
+
+**Query parameters (all optional):** `status` (`pending`, `success`, `failed`, `abandoned`, `reversed`), `project_slug`, `from`, `to` (dates, `YYYY-MM-DD`), `limit` (1–500, default `100`), `offset`.
+
+**Response:**
+```json
+{
+  "payments": [
+    {
+      "id": "uuid",
+      "projectId": "uuid",
+      "projectName": "Acme Corp",
+      "projectSlug": "acme-corp",
+      "serviceId": "uuid",
+      "provider": "paystack",
+      "providerReference": "ref_xxx",
+      "paystackReference": "ref_xxx",
+      "amount": 5000.00,
+      "currency": "KES",
+      "gatewayStatus": "success",
+      "verifiedVia": "webhook",
+      "paidAt": "2026-07-28T12:00:00+03:00",
+      "createdAt": "2026-07-28T11:00:00+03:00"
+    }
+  ],
+  "total": 1,
+  "limit": 100,
+  "offset": 0
+}
+```
+
+`provider` is `paystack`, `mpesa` or `cash`. `providerReference` is canonical; `paystackReference` is a deprecated alias with the same value that is not removed by `Prefer: naming=camel` yet. `serviceId` and `currency` can be `null` on payments recorded before they were stored.
 
 ### GET /api/admin/projects/{projectId}/payments
-List payments for a project UUID with pagination. Use the service-specific payments endpoint when a service scope is needed.
+List payments for a project UUID with pagination (`limit` default `25`, max `500`; `offset`). Response: `{ "payments": [...], "total", "limit", "offset", "hasMore" }`. Use the service-specific payments endpoint when a service scope is needed.
 
 ### POST /api/admin/services/{serviceId}/payments/cash
-Record a cash payment for a service (JWT required). The backend resolves the owning project from the service for payment storage and currency validation. Partial payments are accepted, provided they do not exceed the service's remaining balance and use its currency. The legacy project-scoped route `/api/admin/projects/{projectId}/services/{serviceId}/payments/cash` remains available and verifies that the service belongs to that project.
+Record a cash payment for a service (requires `payments.manage`). The backend resolves the owning project from the service for payment storage and currency validation. Partial payments are accepted, provided they do not exceed the service's remaining balance and use its currency. The legacy project-scoped route `/api/admin/projects/{projectId}/services/{serviceId}/payments/cash` remains available and verifies that the service belongs to that project.
 
 Request body:
 
@@ -716,7 +846,21 @@ Request body:
 }
 ```
 
-The response contains the generated cash reference and `status: "success"`. Reusing the same receipt number is rejected rather than creating a duplicate payment.
+- `amount` (required, greater than zero).
+- `currency` (optional) defaults to the project currency and must match the service invoice.
+- `paidAt` (optional) is ISO-8601, either a local date-time (`2026-09-20T10:30:00`, taken as Nairobi time) or one with an offset (`2026-09-20T10:30:00+03:00` or `...Z`, converted to Nairobi time). It defaults to now. Any other format returns `400 invalid_paid_at` instead of silently using the current time.
+- `receiptNumber` (optional) is stored as reference `cash-{receiptNumber}`; a random reference is used when omitted. Reusing the same receipt number is rejected rather than creating a duplicate payment.
+
+**Response:** `201 Created`
+```json
+{
+  "provider": "cash",
+  "reference": "cash-CASH-1001",
+  "status": "success"
+}
+```
+
+**Errors:** `400 invalid_service_id`, `400 invalid_paid_at`, `400 payment_capture_rejected` (amount not positive, over the invoice balance, currency mismatch, or duplicate receipt), `404 service_not_found`. Fetch the new payment from the payments list (`provider=cash`).
 
 ### GET /api/admin/projects/{projectId}/services/{serviceId}/invoice
 Return the Gatekeeper invoice and payment summary for a service. Admin payment capture screens use this endpoint to select a service and constrain the amount to its available balance. It returns `404 invoice_unavailable` when the service has no invoice.
@@ -775,7 +919,22 @@ Active projects past their due date, sorted by days overdue descending (JWT requ
 
 ### GET /api/admin/dashboard/summary
 
-Returns one authenticated dashboard payload containing project status counts, payment status counts, revenue totals, integration outbox counts, Nginx site counts, and runtime metrics.
+Returns one authenticated dashboard payload containing project status counts, payment status counts, revenue totals, integration outbox counts, Nginx site counts, and runtime metrics. Requires `operations.read`.
+
+```json
+{
+  "generatedAt": "2026-07-28T12:00:00+03:00",
+  "projects": { "active": 12, "blocked": 2, "manual_block": 1 },
+  "payments": { "success": 30, "pending": 5, "failed": 7 },
+  "revenue": { "thisMonth": "15000.00", "lastMonth": "9000.00" },
+  "integrations": { "outboxPending": 0, "outboxProcessing": 0, "outboxDeadLetter": 0, "outboxDelivered": 41 },
+  "nginx": { "healthy": 10, "drifted": 1, "availableSites": 11, "enabledSites": 11 },
+  "metrics": { "gate.check": 1204 },
+  "certificateAlerts": []
+}
+```
+
+The count sections are maps that omit zero-count keys; treat a missing key as `0`. `revenue` values are decimal strings. `metrics` keys are open-ended process counters and not a stable contract. `GET /api/admin/dashboard/sites?status={status}&limit={1..500, default 100}&offset={n}` lists Nginx sites as `{ "sites": [...], "total", "limit", "offset", "hasMore" }`; `status` is one of `healthy`, `drifted`, `docker_down`, `dead_config`, `disabled`, `error`.
 
 ### GET /api/admin/nginx/config/{slug}
 
@@ -785,7 +944,7 @@ The response also includes SHA-256 fingerprints and `drifted`. Drift is true whe
 
 ### GET /api/admin/nginx/diagnostics
 
-Runs `nginx -t` on the host and returns the exit code, timestamp, validity, and complete command output.
+Runs `nginx -t` on the host and returns the exit code, timestamp, validity, and complete command output as `{ "valid", "exitCode", "output", "checkedAt" }` (plain-text `output`). A failing configuration is still `200` with `valid: false`; read `valid`, not the HTTP status. Requires `nginx.read`.
 
 `POST /api/admin/nginx/test` performs the same validation on demand.
 
@@ -820,7 +979,7 @@ Query parameters:
 - `search`: case-insensitive match across timestamp, level, source, message, request ID, and stack trace (maximum 200 characters).
 - `level`: exact severity filter (`TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, or `FATAL`).
 
-The response includes the filtered page and total, `hasMore`, a truncation flag, and summary counts for the scanned window. Success and error rates are calculated from Ktor HTTP access log statuses (2xx/3xx versus 4xx/5xx). Values resembling credentials, authorization headers, and URL passwords are redacted before returning entries. If the system journal cannot be read, the endpoint returns `503 logs_unavailable`.
+Time-range filters (`since`/`until`) are not supported; the window is always the latest 10,000 journal entries. Invalid `limit`, `offset` or `level` return `400` (`invalid_limit`, `invalid_offset`, `invalid_level`). The response includes the filtered page and total, `hasMore`, a truncation flag, and summary counts for the scanned window. Success and error rates are calculated from Ktor HTTP access log statuses (2xx/3xx versus 4xx/5xx). Values resembling credentials, authorization headers, and URL passwords are redacted before returning entries. If the system journal cannot be read, the endpoint returns `503 logs_unavailable`.
 
 ### GET /api/admin/nginx/error-logs
 
@@ -1087,8 +1246,7 @@ Check whether an SSL certificate is installed for a domain.
 Revenue summary from successful payments (JWT required).
 
 **Query parameters:**
-- `period` — `month` (only supported value for now)
-- `months` (default `6`) — number of months in the chart series
+- `months` (default `6`, clamped to 1–24) — number of months in the `byMonth` series. There is no `period` parameter; the totals are always the current and previous calendar month.
 
 **Response:**
 ```json
@@ -1263,28 +1421,34 @@ Wizard helper: validate and normalize a `CreateContainerRequest` without applyin
 ```
 
 ### GET /api/admin/containers
-List all Docker containers.
+List Docker containers, paged. Includes stopped containers. Returns a page object, not a bare array.
 
-**Query parameters:**
-- Uses `all=true` internally (includes stopped containers)
+**Query parameters (all optional):** `search` (case-insensitive name or image), `state` (exact Docker state such as `running`), `limit` (1–500, default `500`), `offset`.
 
 **Response:**
 ```json
-[
-  {
-    "id": "abc123def456",
-    "name": "acme-container",
-    "image": "nginx:latest",
-    "status": "Up 2 hours",
-    "state": "running",
-    "ports": "8080->80/tcp",
-    "created": 1722163200
-  }
-]
+{
+  "containers": [
+    {
+      "id": "abc123def456",
+      "name": "acme-container",
+      "image": "nginx:latest",
+      "status": "Up 2 hours",
+      "state": "running",
+      "ports": "8080->80/tcp",
+      "created": 1722163200
+    }
+  ],
+  "total": 1,
+  "limit": 500,
+  "offset": 0
+}
 ```
 
+`ports` is one display string, and `created` is Unix epoch seconds. A `503 docker_unavailable` is returned when the Docker socket cannot be reached. Container actions (`start`, `stop`, `restart`, `delete`) and `logs` report Docker failures as `409` (`container_{action}_failed`, `container_logs_failed`); an invalid name is `400 invalid_container_name`.
+
 ### GET /api/admin/containers/{name}
-Get details for a single container by name or ID prefix.
+Get details for a single container by name or ID prefix. The response is the list item above plus `networks`, `volumes` (`hostPath`, `containerPath`, `readOnly`, `volumeName`), `restartPolicy`, `imageId`, `command`, `entrypoint`, `workingDirectory`, `user`, `environmentKeys` (names only, never values), `labels`, `restartCount`, `oomKilled`, `health` and `ipAddresses`. `404 container_not_found` when absent.
 
 ### GET /api/admin/containers/{name}/credentials
 Return only the standard PostgreSQL or Redis preset connection fields for a container, including its configured credentials and available Docker-host/network addresses. This JWT-protected endpoint does not return arbitrary environment variables. Redis containers without password authentication return a null password.
@@ -1445,7 +1609,7 @@ Delete a Docker image from the local Docker host.
 
 ### M-Pesa
 
-`POST /api/mpesa/pay` accepts `{ "serviceId": "<uuid>", "phoneNumber": "<msisdn>", "amount": "<optional whole KES amount>", "projectSlug": "<optional slug>" }`, starts an M-Pesa STK Push, and returns `202` with a pending provider reference. `serviceId` is required; when `projectSlug` is omitted, Gatekeeperd resolves the owning project from the service. The balance is isolated to that service invoice. Kenyan mobile numbers may use `07XXXXXXXX`, `01XXXXXXXX`, `2547XXXXXXXX`, `2541XXXXXXXX`, or `+254...` format; Gatekeeperd normalizes them to `254...` before sending them to Daraja. `amount` defaults to the selected balance; partial requests must be whole KES amounts and cannot exceed the available balance after pending payments. Initiation checks that the project and service are payable, rejects a second pending checkout for the same service and phone, and applies Redis-backed IP, service, and keyed-phone quotas plus a per-service/phone cooldown. Redis failure rejects new M-Pesa pushes with `503`; throttling returns `429` and `Retry-After`. The raw phone number is not stored for this protection. `POST /api/mpesa/callback/{token}` validates the shared callback token, checkout reference, exact amount, and receipt on a successful Daraja callback, then applies the payment directly and records the event for audit. `MPESA_CALLBACK_URL` is the base callback URL ending in `/api/mpesa/callback`; Gatekeeperd appends `MPESA_CALLBACK_TOKEN` when it sends the STK request. Use HTTPS in production and a random token of at least 32 characters. The token is a bearer secret in the callback path: restrict access to proxy logs, and rotate it during a quiet period after pending prompts have settled. Scheduled reconciliation does not query pending M-Pesa checkouts; an administrator can request a one-off status query when needed.
+`POST /api/mpesa/pay` accepts `{ "serviceId": "<uuid>", "phoneNumber": "<msisdn>", "amount": "<optional whole KES amount>", "projectSlug": "<optional slug>" }`, starts an M-Pesa STK Push, and returns `202` with a pending provider reference. `serviceId` is required; when `projectSlug` is omitted, Gatekeeperd resolves the owning project from the service. The balance is isolated to that service invoice. Kenyan mobile numbers may use `07XXXXXXXX`, `01XXXXXXXX`, `2547XXXXXXXX`, `2541XXXXXXXX`, or `+254...` format; Gatekeeperd normalizes them to `254...` before sending them to Daraja. `amount` defaults to the selected balance; partial requests must be whole KES amounts and cannot exceed the available balance after pending payments. Initiation checks that the project and service are payable, rejects a second pending checkout for the same service and phone, and applies Redis-backed IP, service, and keyed-phone quotas plus a per-service/phone cooldown. Redis failure rejects new M-Pesa pushes with `503`; throttling returns `429` and `Retry-After`. The raw phone number is not stored for this protection. `POST /api/mpesa/callback/{token}` validates the shared callback token, checkout reference, exact amount, and receipt on a successful Daraja callback, then applies the payment directly and records the event for audit. The callback body is Daraja's `Body.stkCallback` object; successful metadata uses `Amount`, `MpesaReceiptNumber`, and optionally `TransactionDate` items. The endpoint acknowledges received callbacks with `{ "ResultCode": 0, "ResultDesc": "Accepted" }`; invalid or unmatched callback events are recorded for reconciliation/audit, while an invalid path token returns the standard `404` error envelope. `MPESA_CALLBACK_URL` is the base callback URL ending in `/api/mpesa/callback`; Gatekeeperd appends `MPESA_CALLBACK_TOKEN` when it sends the STK request. Use HTTPS in production and a random token of at least 32 characters. Gatekeeperd access, telemetry, and error logs redact the callback token; restrict upstream proxy logs that may record the path, and rotate the token during a quiet period after pending prompts have settled. Scheduled reconciliation does not query pending M-Pesa checkouts; an administrator can request a one-off status query when needed.
 
 Required configuration: `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_SHORT_CODE`, `MPESA_PASSKEY`, `MPESA_CALLBACK_URL`, `MPESA_CALLBACK_TOKEN`, and `MPESA_ENVIRONMENT` (`sandbox` or `production`).
 
@@ -1546,7 +1710,7 @@ Common error codes:
 
 2. **Gate check (client-side):** If you are building a frontend that needs to check its own status, call `/api/gate/check?project={slug}` directly. If it returns 200, proceed. If 402, show the response body (HTML or JSON) to the user.
 
-3. **Payment initialization:** Call `POST /api/admin/projects/{slug}/payment/initialize` with the client's email. Redirect the user to the returned `paymentLink`. After payment, the webhook will activate the project automatically.
+3. **Payment initialization:** Call `POST /api/admin/projects/{slug}/services/{serviceId}/payment/initialize` with the client's email. Redirect the user to the returned `paymentLink`. After payment, the webhook will activate the project automatically.
 
 4. **Polling for status:** After a payment is completed, poll `/api/admin/projects/{slug}` or `/api/gate/check?project={slug}` every few seconds to see the status change from `blocked` to `active`. The webhook typically processes within 1-5 seconds.
 

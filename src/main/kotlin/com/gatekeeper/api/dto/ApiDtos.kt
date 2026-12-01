@@ -93,7 +93,9 @@ data class PaymentAdminResponse(
     val gatewayStatus: String,
     val verifiedVia: String? = null,
     val paidAt: String? = null,
-    val createdAt: String
+    val createdAt: String,
+    val serviceId: String? = null,
+    val currency: String? = null
 )
 
 @Serializable
@@ -177,8 +179,10 @@ data class AuditLogPageResponse(val entries: List<AuditLogResponse>, val total: 
 data class ProjectDetailResponse(
     val project: ProjectResponse,
     val payments: List<PaymentResponse>,
-    val audit_log: List<AuditLogResponse>,
-    val adjustments: List<ProjectAdjustmentResponse> = emptyList()
+    val auditLog: List<AuditLogResponse>,
+    val adjustments: List<ProjectAdjustmentResponse> = emptyList(),
+    /** Deprecated snake_case alias of [auditLog]; null when the client sends `Prefer: naming=camel`. */
+    val audit_log: List<AuditLogResponse>? = null
 )
 
 @Serializable

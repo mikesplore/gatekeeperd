@@ -15,5 +15,7 @@ internal fun PaymentWithProject.toAdminResponse() = PaymentAdminResponse(
     gatewayStatus = payment.status,
     verifiedVia = payment.verifiedVia,
     paidAt = payment.paidAt?.let { com.gatekeeper.api.ApiTimestamp.format(it) },
-    createdAt = payment.createdAt?.let { com.gatekeeper.api.ApiTimestamp.format(it) }.orEmpty()
+    createdAt = payment.createdAt?.let { com.gatekeeper.api.ApiTimestamp.format(it) }.orEmpty(),
+    serviceId = payment.serviceId?.toString(),
+    currency = payment.currency
 )

@@ -1,35 +1,19 @@
 package com.gatekeeper.deployment
 
-import com.gatekeeper.db.tables.Deployments
-import com.gatekeeper.db.tables.Projects
 import com.gatekeeper.db.tables.AuditLog
-import com.gatekeeper.db.tables.Services
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.neq
-import org.jetbrains.exposed.sql.or
-import org.jetbrains.exposed.sql.selectAll
-import org.jetbrains.exposed.sql.update
-import org.jetbrains.exposed.sql.deleteWhere
-import org.jetbrains.exposed.sql.transactions.transaction
+import com.gatekeeper.db.tables.Deployments
 import java.time.LocalDateTime
 import java.util.UUID
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
-
-@Serializable
-data class DurableCutoverFiles(
-    val format: String = "deployment-upstream-v1",
-    val previousSiteConfig: String? = null,
-    val siteSlug: String? = null,
-    val previousUpstreamKind: String? = null,
-    val previousIncludeContent: String? = null,
-    val pendingIncludeContent: String? = null,
-    val pendingChecksum: String? = null
-)
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.neq
+import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.deleteWhere
+import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.sql.selectAll
+import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 
 /** The only writer of canonical deployment lifecycle state. */
 object DeploymentApplicationService {
@@ -42,17 +26,155 @@ object DeploymentApplicationService {
         RUNTIME_IN_USE
     }
 
-    /** Runtime container names exclusively associated with this service across all environments. */
-    fun runtimeContainersForService(serviceId: UUID): List<String> = transaction {
-        val serviceNames = Deployments.selectAll().where { Deployments.serviceId eq serviceId }
-            .mapNotNull { it[Deployments.runtimeContainerName] }
-            .distinct()
-        if (serviceNames.isEmpty()) return@transaction emptyList()
+    data class CutoverRecoveryRecord(
+        val state: String,
+        val previousNginxConfig: String?,
+        val previousDeploymentId: UUID?,
+        val serviceId: UUID? = null,
+        val environment: String = "production",
+        val files: DurableCutoverFiles? = null
+    )
 
-        val references = Deployments.selectAll().where { Deployments.runtimeContainerName inList serviceNames }
-            .map { it[Deployments.serviceId] to it[Deployments.runtimeContainerName] }
-        serviceNames.filter { name -> references.none { (ownerServiceId, referencedName) -> referencedName == name && ownerServiceId != serviceId } }
-    }
+    data class CandidateRuntime(
+        val projectId: UUID,
+        val projectSlug: String?,
+        val name: String?,
+        val hostPort: Int?,
+        val ports: Map<Int, Int>,
+        val status: DeploymentStatus
+    )
+
+    data class ActiveRuntime(
+        val id: UUID,
+        val executionId: UUID,
+        val name: String?,
+        val hostPort: Int?,
+        val image: String?,
+        val hostConfigPort: Int?,
+        val containerPort: Int?,
+        val network: String,
+        val restartPolicy: String,
+        val env: Map<String, String>,
+        val secretEnv: Map<String, String>,
+        val volumes: List<com.gatekeeper.docker.VolumeMount>,
+        val ports: Map<Int, Int>,
+        val portHostIps: Map<Int, String>,
+        val networks: List<String>,
+        val runtimeOptions: com.gatekeeper.docker.ContainerRuntimeOptions,
+        val triggerSource: String
+    )
+
+    data class ActiveDeploymentRuntime(
+        val id: UUID,
+        val projectId: UUID,
+        val environment: String,
+        val status: DeploymentStatus,
+        val containerName: String?,
+        val containerPort: Int?,
+        val publishedPorts: Map<Int, Int>,
+        val serviceId: UUID = UUID(0, 0)
+    )
+
+    data class ActiveDeploymentSummary(
+        val id: UUID,
+        val projectId: UUID,
+        val environment: String,
+        val status: String,
+        val triggerSource: String,
+        val createdAt: LocalDateTime,
+        val activeAt: LocalDateTime?,
+        val containerName: String?,
+        val runtimeHostPort: Int?,
+        val runtimePorts: Map<Int, Int>,
+        val imageName: String,
+        val imageTag: String,
+        val imageDigest: String?,
+        val commitSha: String?,
+        val credentialSetId: UUID?,
+        val credentialSetVersion: Int?,
+        val secretSetId: UUID?,
+        val secretSetVersion: Int?
+    )
+
+    data class DeploymentHistoryEntry(
+        val id: UUID,
+        val projectId: UUID,
+        val environment: String,
+        val status: String,
+        val sourceCommit: String?,
+        val imageName: String,
+        val imageTag: String,
+        val imageDigest: String?,
+        val triggerSource: String,
+        val actor: String?,
+        val createdAt: LocalDateTime,
+        val activeAt: LocalDateTime?,
+        val failureReason: String?,
+        val healthCheckResult: String,
+        val credentialSetId: UUID?,
+        val credentialSetVersion: Int?,
+        val secretSetId: UUID?,
+        val secretSetVersion: Int?,
+        val canRollback: Boolean,
+        val canRedeploy: Boolean,
+        val canCancel: Boolean,
+        val configurationId: UUID,
+        val cutoverState: String,
+        val cutoverError: String?,
+        val runtimeContainerName: String?,
+        val runtimeHostPort: Int?,
+        val runtimePorts: Map<Int, Int>
+    )
+
+    data class RollbackArtifact(val image: String, val commitSha: String?)
+
+    /** Runtime container names exclusively associated with this service across all environments. */
+    fun runtimeContainersForService(serviceId: UUID): List<String> =
+        DeploymentRuntimeQueries.runtimeContainersForService(serviceId)
+
+    fun runtimeUsedByAnotherActiveDeployment(id: UUID, containerName: String): Boolean =
+        DeploymentRuntimeQueries.runtimeUsedByAnotherActiveDeployment(id, containerName)
+
+    fun deploymentHasReferences(id: UUID): Boolean = DeploymentRuntimeQueries.deploymentHasReferences(id)
+
+    fun cutoverRecovery(id: UUID): CutoverRecoveryRecord? = DeploymentRuntimeQueries.cutoverRecovery(id)
+
+    fun pendingCutovers(): List<Pair<UUID, CutoverRecoveryRecord>> = DeploymentRuntimeQueries.pendingCutovers()
+
+    fun candidateContainerName(id: UUID): String? = DeploymentRuntimeQueries.candidateContainerName(id)
+
+    fun candidateRuntime(id: UUID): CandidateRuntime? = DeploymentRuntimeQueries.candidateRuntime(id)
+
+    fun activeRuntime(serviceId: UUID, environment: String): ActiveRuntime? =
+        DeploymentRuntimeQueries.activeRuntime(serviceId, environment)
+
+    fun deploymentHistory(projectId: UUID, environment: String, serviceId: UUID? = null): List<DeploymentHistoryEntry> =
+        DeploymentRuntimeQueries.deploymentHistory(projectId, environment, serviceId)
+
+    fun deploymentHistoryPage(limit: Int, offset: Int): Pair<List<Pair<String, DeploymentHistoryEntry>>, Long> =
+        DeploymentRuntimeQueries.deploymentHistoryPage(limit, offset)
+
+    fun activeDeploymentSummary(projectId: UUID, environment: String): ActiveDeploymentSummary? =
+        DeploymentRuntimeQueries.activeDeploymentSummary(projectId, environment)
+
+    fun activeDeploymentSummaryForService(serviceId: UUID, environment: String): ActiveDeploymentSummary? =
+        DeploymentRuntimeQueries.activeDeploymentSummaryForService(serviceId, environment)
+
+    fun latestDeploymentState(projectId: UUID, environment: String): Pair<UUID, String>? =
+        DeploymentRuntimeQueries.latestDeploymentState(projectId, environment)
+
+    fun latestDeploymentStateForService(serviceId: UUID, environment: String): Pair<UUID, String>? =
+        DeploymentRuntimeQueries.latestDeploymentStateForService(serviceId, environment)
+
+    fun activeDeploymentRuntime(serviceId: UUID, environment: String): ActiveDeploymentRuntime? =
+        DeploymentRuntimeQueries.activeDeploymentRuntime(serviceId, environment)
+
+    fun gatewayDeploymentRuntime(serviceId: UUID, environment: String): ActiveDeploymentRuntime? =
+        DeploymentRuntimeQueries.gatewayDeploymentRuntime(serviceId, environment)
+
+    fun rollbackTargetId(id: UUID): UUID? = DeploymentRuntimeQueries.rollbackTargetId(id)
+
+    fun rollbackArtifact(id: UUID): RollbackArtifact? = DeploymentRuntimeQueries.rollbackArtifact(id)
 
     /**
      * Permanently removes a terminal deployment and its private execution/job
@@ -158,24 +280,6 @@ object DeploymentApplicationService {
         } == 1
     }
 
-    fun runtimeUsedByAnotherActiveDeployment(id: UUID, containerName: String): Boolean = transaction {
-        Deployments.selectAll().where {
-            (Deployments.id neq id) and
-                (Deployments.runtimeContainerName eq containerName) and
-                (Deployments.status eq DeploymentStatus.ACTIVE)
-        }.count() > 0
-    }
-
-    fun deploymentHasReferences(id: UUID): Boolean = transaction {
-        Deployments.selectAll().where {
-            (Deployments.replacesDeploymentId eq id) or (Deployments.rolledBackToDeploymentId eq id)
-        }.count() > 0
-    }
-
-    private fun defaultServiceId(projectId: UUID): UUID = Services.selectAll().where {
-        (Services.projectId eq projectId) and (Services.isDefault eq true)
-    }.singleOrNull()?.get(Services.id) ?: error("Default service not found for project $projectId")
-
     fun createQueued(
         id: UUID,
         projectId: UUID,
@@ -269,11 +373,11 @@ object DeploymentApplicationService {
             it[status] = DeploymentStatus.READY
             it[Deployments.runtimeContainerName] = containerName
             it[Deployments.runtimeHostPort] = hostPort
-            it[Deployments.runtimePortsJson] = kotlinx.serialization.json.Json.encodeToString(portMappings.mapKeys { entry -> entry.key.toString() })
-            it[Deployments.runtimePortHostIpsJson] = kotlinx.serialization.json.Json.encodeToString(portHostIps.mapKeys { entry -> entry.key.toString() })
+            it[Deployments.runtimePortsJson] = Json.encodeToString(portMappings.mapKeys { entry -> entry.key.toString() })
+            it[Deployments.runtimePortHostIpsJson] = Json.encodeToString(portHostIps.mapKeys { entry -> entry.key.toString() })
             it[Deployments.runtimeImageReference] = immutableImageReference ?: imageDigest
-            it[Deployments.runtimeNetworksJson] = kotlinx.serialization.json.Json.encodeToString(networks.distinct())
-            it[Deployments.runtimeOptionsJson] = kotlinx.serialization.json.Json.encodeToString(runtimeOptions)
+            it[Deployments.runtimeNetworksJson] = Json.encodeToString(networks.distinct())
+            it[Deployments.runtimeOptionsJson] = Json.encodeToString(runtimeOptions)
             it[Deployments.triggerSource] = triggerSource
             it[healthCheckingAt] = now
             it[readyAt] = now
@@ -303,17 +407,19 @@ object DeploymentApplicationService {
         require(containerName.isNotBlank()) { "Candidate container name must not be blank" }
         require(hostPort == null || hostPort in 1..65535) { "Candidate host port must be between 1 and 65535" }
         require(containerPort == null || containerPort in 1..65535) { "Candidate container port must be between 1 and 65535" }
-        require(portMappings.all { (containerPort, mappedHostPort) -> containerPort in 1..65535 && mappedHostPort in 1..65535 }) { "Candidate port mapping is invalid" }
+        require(portMappings.all { (mappedContainerPort, mappedHostPort) -> mappedContainerPort in 1..65535 && mappedHostPort in 1..65535 }) {
+            "Candidate port mapping is invalid"
+        }
         val deployment = Deployments.selectAll().where {
             (Deployments.id eq id) and (Deployments.status eq DeploymentStatus.HEALTH_CHECKING)
         }.singleOrNull() ?: return@transaction false
         val updated = Deployments.update({ (Deployments.id eq id) and (Deployments.status eq DeploymentStatus.HEALTH_CHECKING) }) {
             it[Deployments.runtimeContainerName] = containerName
             it[Deployments.runtimeHostPort] = hostPort
-            it[Deployments.runtimePortsJson] = kotlinx.serialization.json.Json.encodeToString(portMappings.mapKeys { it.key.toString() })
-            it[Deployments.runtimePortHostIpsJson] = kotlinx.serialization.json.Json.encodeToString(portHostIps.mapKeys { entry -> entry.key.toString() })
+            it[Deployments.runtimePortsJson] = Json.encodeToString(portMappings.mapKeys { entry -> entry.key.toString() })
+            it[Deployments.runtimePortHostIpsJson] = Json.encodeToString(portHostIps.mapKeys { entry -> entry.key.toString() })
             it[Deployments.runtimeImageReference] = imageReference
-            it[Deployments.runtimeNetworksJson] = kotlinx.serialization.json.Json.encodeToString(networks.distinct())
+            it[Deployments.runtimeNetworksJson] = Json.encodeToString(networks.distinct())
             it[updatedAt] = LocalDateTime.now()
         } == 1
         if (!updated) return@transaction false
@@ -346,7 +452,7 @@ object DeploymentApplicationService {
 
     fun recordRuntimeNetworkAttachments(id: UUID, networks: List<String>): Boolean = transaction {
         Deployments.update({ Deployments.id eq id }) {
-            it[Deployments.runtimeNetworksJson] = kotlinx.serialization.json.Json.encodeToString(networks.distinct())
+            it[Deployments.runtimeNetworksJson] = Json.encodeToString(networks.distinct())
             it[updatedAt] = LocalDateTime.now()
         } == 1
     }
@@ -364,10 +470,10 @@ object DeploymentApplicationService {
         }
         Deployments.update({ Deployments.id eq id }) {
             it[Deployments.runtimeImageReference] = imageReference
-            it[Deployments.runtimePortsJson] = kotlinx.serialization.json.Json.encodeToString(ports.mapKeys { entry -> entry.key.toString() })
-            it[Deployments.runtimePortHostIpsJson] = kotlinx.serialization.json.Json.encodeToString(portHostIps.mapKeys { entry -> entry.key.toString() })
-            it[Deployments.runtimeNetworksJson] = kotlinx.serialization.json.Json.encodeToString(networks.distinct())
-            it[Deployments.runtimeOptionsJson] = kotlinx.serialization.json.Json.encodeToString(runtimeOptions)
+            it[Deployments.runtimePortsJson] = Json.encodeToString(ports.mapKeys { entry -> entry.key.toString() })
+            it[Deployments.runtimePortHostIpsJson] = Json.encodeToString(portHostIps.mapKeys { entry -> entry.key.toString() })
+            it[Deployments.runtimeNetworksJson] = Json.encodeToString(networks.distinct())
+            it[Deployments.runtimeOptionsJson] = Json.encodeToString(runtimeOptions)
             it[updatedAt] = LocalDateTime.now()
         } == 1
     }
@@ -398,44 +504,6 @@ object DeploymentApplicationService {
         } == 1
     }
 
-    data class CutoverRecoveryRecord(
-        val state: String,
-        val previousNginxConfig: String?,
-        val previousDeploymentId: UUID?,
-        val serviceId: UUID? = null,
-        val environment: String = "production",
-        val files: DurableCutoverFiles? = null
-    )
-
-    fun cutoverRecovery(id: UUID): CutoverRecoveryRecord? = transaction {
-        Deployments.selectAll().where { Deployments.id eq id }.singleOrNull()?.let {
-            val raw = it[Deployments.cutoverPreviousNginxConfig]
-            val files = raw?.let { value -> runCatching { Json.decodeFromString<DurableCutoverFiles>(value) }.getOrNull() }
-                ?.takeIf { snapshot -> snapshot.format == "deployment-upstream-v1" }
-            CutoverRecoveryRecord(
-                it[Deployments.cutoverState], files?.previousSiteConfig ?: raw,
-                it[Deployments.replacesDeploymentId], it[Deployments.serviceId], it[Deployments.environment], files
-            )
-        }
-    }
-
-    fun pendingCutovers(): List<Pair<UUID, CutoverRecoveryRecord>> = transaction {
-        Deployments.selectAll().where {
-            Deployments.cutoverState inList listOf(
-                "prepared", "route_switched", "draining", "retiring_previous", "previous_retired", "repair_required"
-            )
-        }.mapNotNull { row ->
-            val raw = row[Deployments.cutoverPreviousNginxConfig]
-            val files = raw?.let { value -> runCatching { Json.decodeFromString<DurableCutoverFiles>(value) }.getOrNull() }
-                ?.takeIf { snapshot -> snapshot.format == "deployment-upstream-v1" }
-                ?: return@mapNotNull null
-            row[Deployments.id] to CutoverRecoveryRecord(
-                row[Deployments.cutoverState], files.previousSiteConfig,
-                row[Deployments.replacesDeploymentId], row[Deployments.serviceId], row[Deployments.environment], files
-            )
-        }
-    }
-
     fun recordCredentialReference(id: UUID, credentialId: UUID, version: Int): Boolean = transaction {
         require(version > 0) { "Credential version must be positive" }
         Deployments.update({
@@ -447,10 +515,6 @@ object DeploymentApplicationService {
             it[Deployments.credentialSetVersion] = version
             it[updatedAt] = LocalDateTime.now()
         } == 1
-    }
-
-    fun candidateContainerName(id: UUID): String? = transaction {
-        Deployments.selectAll().where { Deployments.id eq id }.singleOrNull()?.get(Deployments.runtimeContainerName)
     }
 
     fun clearCandidateRuntime(id: UUID): Boolean = transaction {
@@ -474,356 +538,6 @@ object DeploymentApplicationService {
             it[Deployments.runtimeNetworksJson] = "[]"
             it[updatedAt] = LocalDateTime.now()
         } == 1
-    }
-
-    data class CandidateRuntime(
-        val projectId: UUID, val projectSlug: String?, val name: String?, val hostPort: Int?,
-        val ports: Map<Int, Int>, val status: DeploymentStatus
-    )
-
-    fun candidateRuntime(id: UUID): CandidateRuntime? = transaction {
-        val deployment = Deployments.selectAll().where { Deployments.id eq id }.singleOrNull() ?: return@transaction null
-        val projectId = deployment[Deployments.projectId] ?: error("Deployment has no project_id")
-        val slug = Projects.selectAll().where { Projects.id eq projectId }.singleOrNull()?.get(Projects.slug)
-        val ports = runCatching {
-            kotlinx.serialization.json.Json.decodeFromString<Map<String, Int>>(deployment[Deployments.runtimePortsJson]).mapKeys { it.key.toInt() }
-        }.getOrDefault(emptyMap())
-        CandidateRuntime(projectId, slug, deployment[Deployments.runtimeContainerName], deployment[Deployments.runtimeHostPort], ports, deployment[Deployments.status])
-    }
-
-    data class ActiveRuntime(
-        val id: UUID, val executionId: UUID, val name: String?, val hostPort: Int?, val image: String?, val hostConfigPort: Int?,
-        val containerPort: Int?, val network: String, val restartPolicy: String,
-        val env: Map<String, String>, val secretEnv: Map<String, String>, val volumes: List<com.gatekeeper.docker.VolumeMount>,
-        val ports: Map<Int, Int>, val portHostIps: Map<Int, String>, val networks: List<String>,
-        val runtimeOptions: com.gatekeeper.docker.ContainerRuntimeOptions, val triggerSource: String
-    )
-
-    fun activeRuntime(serviceId: UUID, environment: String): ActiveRuntime? = transaction {
-        Deployments.selectAll().where {
-            (Deployments.serviceId eq serviceId) and (Deployments.environment eq environment) and (Deployments.status eq DeploymentStatus.ACTIVE)
-        }.singleOrNull()?.let { row ->
-            val execution = com.gatekeeper.db.tables.DeploymentExecutions.selectAll()
-                .where { com.gatekeeper.db.tables.DeploymentExecutions.id eq row[Deployments.executionId] }.singleOrNull()
-            val image = row[Deployments.runtimeImageReference]
-                ?: execution?.get(com.gatekeeper.db.tables.DeploymentExecutions.imageDigest)
-            val env = execution?.let { kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(it[com.gatekeeper.db.tables.DeploymentExecutions.envJson]) }.orEmpty()
-            val volumes = execution?.let { kotlinx.serialization.json.Json.decodeFromString<List<com.gatekeeper.docker.VolumeMount>>(it[com.gatekeeper.db.tables.DeploymentExecutions.volumesJson]) }.orEmpty()
-            val ports = runCatching {
-                kotlinx.serialization.json.Json.decodeFromString<Map<String, Int>>(row[Deployments.runtimePortsJson]).mapKeys { it.key.toInt() }
-            }.getOrDefault(emptyMap())
-            val portHostIps = runCatching {
-                kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(row[Deployments.runtimePortHostIpsJson]).mapKeys { it.key.toInt() }
-            }.getOrDefault(emptyMap())
-            val networks = runCatching {
-                kotlinx.serialization.json.Json.decodeFromString<List<String>>(row[Deployments.runtimeNetworksJson])
-            }.getOrDefault(emptyList()).ifEmpty {
-                listOfNotNull(execution?.get(com.gatekeeper.db.tables.DeploymentExecutions.network))
-            }
-            val runtimeOptions = runCatching {
-                kotlinx.serialization.json.Json.decodeFromString<com.gatekeeper.docker.ContainerRuntimeOptions>(row[Deployments.runtimeOptionsJson])
-            }.getOrDefault(com.gatekeeper.docker.ContainerRuntimeOptions())
-            ActiveRuntime(
-                row[Deployments.id], row[Deployments.executionId], row[Deployments.runtimeContainerName], row[Deployments.runtimeHostPort], image,
-                execution?.get(com.gatekeeper.db.tables.DeploymentExecutions.hostPort),
-                execution?.get(com.gatekeeper.db.tables.DeploymentExecutions.containerPort),
-                execution?.get(com.gatekeeper.db.tables.DeploymentExecutions.network) ?: "bridge",
-                execution?.get(com.gatekeeper.db.tables.DeploymentExecutions.restartPolicy) ?: "unless-stopped",
-                env, emptyMap(), volumes, ports, portHostIps, networks, runtimeOptions, row[Deployments.triggerSource]
-            )
-        }
-    }
-
-    data class ActiveDeploymentRuntime(
-        val id: UUID,
-        val projectId: UUID,
-        val environment: String,
-        val status: DeploymentStatus,
-        val containerName: String?,
-        val containerPort: Int?,
-        val publishedPorts: Map<Int, Int>,
-        val serviceId: UUID = UUID(0, 0)
-    )
-
-    data class ActiveDeploymentSummary(
-        val id: UUID,
-        val projectId: UUID,
-        val environment: String,
-        val status: String,
-        val triggerSource: String,
-        val createdAt: LocalDateTime,
-        val activeAt: LocalDateTime?,
-        val containerName: String?,
-        val runtimeHostPort: Int?,
-        val runtimePorts: Map<Int, Int>,
-        val imageName: String,
-        val imageTag: String,
-        val imageDigest: String?,
-        val commitSha: String?,
-        val credentialSetId: UUID?,
-        val credentialSetVersion: Int?,
-        val secretSetId: UUID?,
-        val secretSetVersion: Int?
-    )
-
-    data class DeploymentHistoryEntry(
-        val id: UUID,
-        val projectId: UUID,
-        val environment: String,
-        val status: String,
-        val sourceCommit: String?,
-        val imageName: String,
-        val imageTag: String,
-        val imageDigest: String?,
-        val triggerSource: String,
-        val actor: String?,
-        val createdAt: LocalDateTime,
-        val activeAt: LocalDateTime?,
-        val failureReason: String?,
-        val healthCheckResult: String,
-        val credentialSetId: UUID?,
-        val credentialSetVersion: Int?,
-        val secretSetId: UUID?,
-        val secretSetVersion: Int?,
-        val canRollback: Boolean,
-        val canRedeploy: Boolean,
-        val canCancel: Boolean,
-        val configurationId: UUID,
-        val cutoverState: String,
-        val cutoverError: String?,
-        val runtimeContainerName: String?,
-        val runtimeHostPort: Int?,
-        val runtimePorts: Map<Int, Int>
-    )
-
-    /** History metadata only: never reads encrypted environment or credential payloads. */
-    fun deploymentHistory(projectId: UUID, environment: String, serviceId: UUID? = null): List<DeploymentHistoryEntry> = transaction {
-        val deployments = Deployments.selectAll().where {
-            (Deployments.projectId eq projectId) and (Deployments.environment eq environment)
-        }.toList().filter { serviceId == null || it[Deployments.serviceId] == serviceId }
-            .sortedByDescending { it[Deployments.createdAt] }
-        val latestDeploymentByService = deployments.groupBy { it[Deployments.serviceId] }
-            .mapValues { (_, rows) -> rows.first()[Deployments.id] }
-        deployments.mapNotNull { deployment ->
-            val execution = com.gatekeeper.db.tables.DeploymentExecutions.selectAll()
-                .where { com.gatekeeper.db.tables.DeploymentExecutions.id eq deployment[Deployments.executionId] }
-                .singleOrNull() ?: return@mapNotNull null
-            val status = deployment[Deployments.status]
-            val currentStep = execution[com.gatekeeper.db.tables.DeploymentExecutions.currentStep]
-            val canCancel = status in setOf(DeploymentStatus.QUEUED, DeploymentStatus.BUILDING, DeploymentStatus.STARTING, DeploymentStatus.HEALTH_CHECKING) &&
-                currentStep !in setOf("readiness_succeeded", "cutover_in_progress")
-            val healthResult = when {
-                currentStep == "readiness_succeeded" || currentStep == "cutover_in_progress" ||
-                    status == DeploymentStatus.ACTIVE || status == DeploymentStatus.SUPERSEDED ||
-                    status == DeploymentStatus.ROLLED_BACK ||
-                    status == DeploymentStatus.FAILED && deployment[Deployments.cutoverState] == "repair_required" -> "passed"
-                status == DeploymentStatus.FAILED && currentStep == "health_checking" -> "failed"
-                status == DeploymentStatus.HEALTH_CHECKING -> "running"
-                status == DeploymentStatus.FAILED -> "not_passed"
-                else -> "not_run"
-            }
-            val targetId = deployment[Deployments.id]
-            val canRollback = status == DeploymentStatus.SUPERSEDED && deployments.any {
-                it[Deployments.status] == DeploymentStatus.ACTIVE && it[Deployments.environment] == environment
-                    && it[Deployments.serviceId] == deployment[Deployments.serviceId]
-            }
-            DeploymentHistoryEntry(
-                targetId, deployment[Deployments.projectId] ?: error("Deployment has no project_id"), deployment[Deployments.environment], status.value,
-                execution[com.gatekeeper.db.tables.DeploymentExecutions.commitSha],
-                execution[com.gatekeeper.db.tables.DeploymentExecutions.imageName],
-                execution[com.gatekeeper.db.tables.DeploymentExecutions.imageTag],
-                execution[com.gatekeeper.db.tables.DeploymentExecutions.imageDigest],
-                deployment[Deployments.triggerSource], null,
-                deployment[Deployments.createdAt], deployment[Deployments.activeAt], deployment[Deployments.failureReason], healthResult,
-                deployment[Deployments.credentialSetId], deployment[Deployments.credentialSetVersion],
-                deployment[Deployments.secretSetId] ?: execution[com.gatekeeper.db.tables.DeploymentExecutions.secretSetId],
-                deployment[Deployments.secretSetVersion] ?: execution[com.gatekeeper.db.tables.DeploymentExecutions.secretSetVersion],
-                canRollback,
-                status == DeploymentStatus.ACTIVE ||
-                    status == DeploymentStatus.FAILED && latestDeploymentByService[deployment[Deployments.serviceId]] == targetId,
-                canCancel,
-                deployment[Deployments.configurationId],
-                deployment[Deployments.cutoverState],
-                deployment[Deployments.cutoverError],
-                deployment[Deployments.runtimeContainerName],
-                deployment[Deployments.runtimeHostPort],
-                runCatching {
-                    Json.decodeFromString<Map<String, Int>>(deployment[Deployments.runtimePortsJson])
-                        .mapKeys { it.key.toInt() }
-                }.getOrDefault(emptyMap())
-            )
-        }
-    }
-
-    fun deploymentHistoryPage(limit: Int, offset: Int): Pair<List<Pair<String, DeploymentHistoryEntry>>, Long> = transaction {
-        val rows = Deployments.selectAll()
-            .orderBy(Deployments.createdAt to org.jetbrains.exposed.sql.SortOrder.DESC)
-        val total = rows.count()
-        val latestDeploymentByService = Deployments.selectAll().toList()
-            .groupBy { it[Deployments.serviceId] to it[Deployments.environment] }
-            .mapValues { (_, serviceDeployments) ->
-                serviceDeployments.maxByOrNull { it[Deployments.createdAt] }?.get(Deployments.id)
-            }
-        val page = rows.limit(limit, offset.toLong()).mapNotNull { deployment ->
-            val projectId = deployment[Deployments.projectId] ?: error("Deployment has no project_id")
-            val project = Projects.selectAll().where { Projects.id eq projectId }.singleOrNull() ?: return@mapNotNull null
-            val execution = com.gatekeeper.db.tables.DeploymentExecutions.selectAll()
-                .where { com.gatekeeper.db.tables.DeploymentExecutions.id eq deployment[Deployments.executionId] }
-                .singleOrNull() ?: return@mapNotNull null
-            val environment = deployment[Deployments.environment]
-            val status = deployment[Deployments.status]
-            val currentStep = execution[com.gatekeeper.db.tables.DeploymentExecutions.currentStep]
-            val canCancel = status in setOf(DeploymentStatus.QUEUED, DeploymentStatus.BUILDING, DeploymentStatus.STARTING, DeploymentStatus.HEALTH_CHECKING) &&
-                currentStep !in setOf("readiness_succeeded", "cutover_in_progress")
-            val health = when {
-                currentStep == "readiness_succeeded" || currentStep == "cutover_in_progress" ||
-                    status == DeploymentStatus.ACTIVE || status == DeploymentStatus.SUPERSEDED || status == DeploymentStatus.ROLLED_BACK -> "passed"
-                status == DeploymentStatus.FAILED && currentStep == "health_checking" -> "failed"
-                status == DeploymentStatus.HEALTH_CHECKING -> "running"
-                status == DeploymentStatus.FAILED -> "not_passed"
-                else -> "not_run"
-            }
-            val hasActive = Deployments.selectAll().where {
-                (Deployments.serviceId eq deployment[Deployments.serviceId]) and
-                    (Deployments.environment eq environment) and (Deployments.status eq DeploymentStatus.ACTIVE)
-            }.count() > 0
-            val entry = DeploymentHistoryEntry(
-                deployment[Deployments.id], projectId, environment, status.value,
-                execution[com.gatekeeper.db.tables.DeploymentExecutions.commitSha],
-                execution[com.gatekeeper.db.tables.DeploymentExecutions.imageName], execution[com.gatekeeper.db.tables.DeploymentExecutions.imageTag],
-                execution[com.gatekeeper.db.tables.DeploymentExecutions.imageDigest], deployment[Deployments.triggerSource], null,
-                deployment[Deployments.createdAt], deployment[Deployments.activeAt], deployment[Deployments.failureReason], health,
-                deployment[Deployments.credentialSetId], deployment[Deployments.credentialSetVersion],
-                deployment[Deployments.secretSetId] ?: execution[com.gatekeeper.db.tables.DeploymentExecutions.secretSetId],
-                deployment[Deployments.secretSetVersion] ?: execution[com.gatekeeper.db.tables.DeploymentExecutions.secretSetVersion],
-                status == DeploymentStatus.SUPERSEDED && hasActive,
-                status == DeploymentStatus.ACTIVE ||
-                    status == DeploymentStatus.FAILED && latestDeploymentByService[deployment[Deployments.serviceId] to environment] == deployment[Deployments.id],
-                canCancel,
-                deployment[Deployments.configurationId],
-                deployment[Deployments.cutoverState],
-                deployment[Deployments.cutoverError],
-                deployment[Deployments.runtimeContainerName],
-                deployment[Deployments.runtimeHostPort],
-                runCatching {
-                    Json.decodeFromString<Map<String, Int>>(deployment[Deployments.runtimePortsJson])
-                        .mapKeys { it.key.toInt() }
-                }.getOrDefault(emptyMap())
-            )
-            project[Projects.slug] to entry
-        }
-        page to total
-    }
-
-    /** Metadata for the active pointer only. Never selects or decrypts environment values. */
-    fun activeDeploymentSummary(projectId: UUID, environment: String): ActiveDeploymentSummary? =
-        activeDeploymentSummaryForService(defaultServiceId(projectId), environment)
-
-    fun activeDeploymentSummaryForService(serviceId: UUID, environment: String): ActiveDeploymentSummary? = transaction {
-        val deployment = Deployments.selectAll().where {
-            (Deployments.serviceId eq serviceId) and (Deployments.environment eq environment) and
-                (Deployments.status eq DeploymentStatus.ACTIVE)
-        }.singleOrNull() ?: return@transaction null
-        val projectId = deployment[Deployments.projectId] ?: return@transaction null
-        val execution = com.gatekeeper.db.tables.DeploymentExecutions.selectAll()
-            .where { com.gatekeeper.db.tables.DeploymentExecutions.id eq deployment[Deployments.executionId] }
-            .singleOrNull() ?: return@transaction null
-        val runtimePorts = runCatching {
-            kotlinx.serialization.json.Json.decodeFromString<Map<String, Int>>(deployment[Deployments.runtimePortsJson])
-                .mapKeys { it.key.toInt() }
-        }.getOrDefault(emptyMap())
-        ActiveDeploymentSummary(
-            deployment[Deployments.id], projectId, deployment[Deployments.environment], deployment[Deployments.status].value,
-            deployment[Deployments.triggerSource], deployment[Deployments.createdAt], deployment[Deployments.activeAt],
-            deployment[Deployments.runtimeContainerName], deployment[Deployments.runtimeHostPort], runtimePorts,
-            execution[com.gatekeeper.db.tables.DeploymentExecutions.imageName],
-            execution[com.gatekeeper.db.tables.DeploymentExecutions.imageTag],
-            execution[com.gatekeeper.db.tables.DeploymentExecutions.imageDigest],
-            execution[com.gatekeeper.db.tables.DeploymentExecutions.commitSha],
-            deployment[Deployments.credentialSetId], deployment[Deployments.credentialSetVersion],
-            deployment[Deployments.secretSetId], deployment[Deployments.secretSetVersion]
-        )
-    }
-
-    fun latestDeploymentState(projectId: UUID, environment: String): Pair<UUID, String>? =
-        latestDeploymentStateForService(defaultServiceId(projectId), environment)
-
-    fun latestDeploymentStateForService(serviceId: UUID, environment: String): Pair<UUID, String>? = transaction {
-        Deployments.selectAll().where {
-            (Deployments.serviceId eq serviceId) and (Deployments.environment eq environment)
-        }.maxByOrNull { it[Deployments.createdAt] }?.let { it[Deployments.id] to it[Deployments.status].value }
-    }
-
-    /** Lightweight active-pointer lookup for gateway resolution; never loads secret environment values. */
-    fun activeDeploymentRuntime(serviceId: UUID, environment: String): ActiveDeploymentRuntime? = transaction {
-        val row = Deployments.selectAll().where {
-            (Deployments.serviceId eq serviceId) and (Deployments.environment eq environment) and
-                (Deployments.status eq DeploymentStatus.ACTIVE)
-        }.singleOrNull() ?: return@transaction null
-        val containerPort = com.gatekeeper.db.tables.DeploymentExecutions.selectAll()
-            .where { com.gatekeeper.db.tables.DeploymentExecutions.id eq row[Deployments.executionId] }
-            .singleOrNull()?.get(com.gatekeeper.db.tables.DeploymentExecutions.containerPort)
-        val recordedPorts = runCatching {
-            kotlinx.serialization.json.Json.decodeFromString<Map<String, Int>>(row[Deployments.runtimePortsJson])
-                .mapKeys { it.key.toInt() }
-        }.getOrDefault(emptyMap())
-        val publishedPorts = PublishedPorts.normalize(recordedPorts, containerPort, row[Deployments.runtimeHostPort])
-        ActiveDeploymentRuntime(
-            row[Deployments.id], row[Deployments.projectId] ?: error("Active deployment has no project_id"),
-            row[Deployments.environment], row[Deployments.status], row[Deployments.runtimeContainerName], containerPort, publishedPorts,
-            row[Deployments.serviceId] ?: error("Active deployment has no service_id")
-        )
-    }
-
-    /** Runtime the gateway may target: keep the active deployment preferred, but allow a ready candidate before its worker cutover completes. */
-    fun gatewayDeploymentRuntime(serviceId: UUID, environment: String): ActiveDeploymentRuntime? = transaction {
-        val active = Deployments.selectAll().where {
-            (Deployments.serviceId eq serviceId) and (Deployments.environment eq environment) and
-                (Deployments.status eq DeploymentStatus.ACTIVE)
-        }.singleOrNull()
-        val row = active ?: Deployments.selectAll().where {
-            (Deployments.serviceId eq serviceId) and (Deployments.environment eq environment) and
-                (Deployments.status eq DeploymentStatus.READY)
-        }.maxByOrNull { it[Deployments.createdAt] } ?: return@transaction null
-        val execution = com.gatekeeper.db.tables.DeploymentExecutions.selectAll()
-            .where { com.gatekeeper.db.tables.DeploymentExecutions.id eq row[Deployments.executionId] }
-            .singleOrNull()
-        val containerPort = execution?.get(com.gatekeeper.db.tables.DeploymentExecutions.containerPort)
-        val recordedPorts = runCatching {
-            kotlinx.serialization.json.Json.decodeFromString<Map<String, Int>>(row[Deployments.runtimePortsJson])
-                .mapKeys { it.key.toInt() }
-        }.getOrDefault(emptyMap())
-        val publishedPorts = PublishedPorts.normalize(recordedPorts, containerPort, row[Deployments.runtimeHostPort])
-        ActiveDeploymentRuntime(
-            row[Deployments.id], row[Deployments.projectId] ?: error("Gateway runtime has no project_id"),
-            row[Deployments.environment], row[Deployments.status], row[Deployments.runtimeContainerName],
-            containerPort, publishedPorts,
-            row[Deployments.serviceId] ?: error("Gateway runtime has no service_id")
-        )
-    }
-
-    data class RollbackArtifact(val image: String, val commitSha: String?)
-
-    fun rollbackTargetId(id: UUID): UUID? = transaction {
-        Deployments.selectAll().where { Deployments.id eq id }.singleOrNull()?.get(Deployments.rolledBackToDeploymentId)
-    }
-
-    fun rollbackArtifact(id: UUID): RollbackArtifact? = transaction {
-        val deployment = Deployments.selectAll().where { Deployments.id eq id }.singleOrNull() ?: return@transaction null
-        val targetId = deployment[Deployments.rolledBackToDeploymentId] ?: return@transaction null
-        val target = Deployments.selectAll().where { Deployments.id eq targetId }.singleOrNull() ?: return@transaction null
-        val execution = com.gatekeeper.db.tables.DeploymentExecutions.selectAll()
-            .where { com.gatekeeper.db.tables.DeploymentExecutions.id eq target[Deployments.executionId] }.singleOrNull()
-            ?: return@transaction null
-        val registry = execution[com.gatekeeper.db.tables.DeploymentExecutions.registry].trim().trimEnd('/')
-        val name = execution[com.gatekeeper.db.tables.DeploymentExecutions.imageName]
-        val image = rollbackImageReference(
-            registry,
-            name,
-            execution[com.gatekeeper.db.tables.DeploymentExecutions.imageDigest],
-            execution[com.gatekeeper.db.tables.DeploymentExecutions.imageTag]
-        )
-        RollbackArtifact(image, execution[com.gatekeeper.db.tables.DeploymentExecutions.commitSha])
     }
 
     /** Promote only after the external gateway has accepted the candidate and old runtime cleanup succeeded. */
@@ -939,14 +653,4 @@ object DeploymentApplicationService {
         check(changed == 1) { "Deployment state changed concurrently for $id" }
         true
     }
-}
-
-internal fun rollbackImageReference(registry: String, imageName: String, imageDigest: String?, imageTag: String): String {
-    val registryPrefix = registry.trim().trimEnd('/').takeUnless { it.isBlank() || it == "docker.io" }
-        ?.let { "$it/" }.orEmpty()
-    val digest = imageDigest?.trim()?.takeIf(String::isNotBlank)
-    val immutableReference = digest?.let { value ->
-        if ('@' in value) value else "$registryPrefix$imageName@$value"
-    }
-    return immutableReference ?: "$registryPrefix$imageName:$imageTag"
 }

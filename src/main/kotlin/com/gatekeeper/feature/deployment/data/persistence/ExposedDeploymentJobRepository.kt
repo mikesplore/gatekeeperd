@@ -28,20 +28,7 @@ import com.gatekeeper.feature.deployment.domain.repository.DeploymentJobReposito
 import com.gatekeeper.feature.deployment.domain.repository.DeploymentJobRepository.ConfigurationSummary
 import com.gatekeeper.feature.deployment.domain.repository.DeploymentJobRepository.EnvironmentDeploymentResult
 import com.gatekeeper.feature.deployment.domain.repository.DeploymentJobRepository.AdoptedRuntimeRecord
-import org.flywaydb.core.internal.configuration.models.ResolvedEnvironment
-
-private data class SecretSetReference(val id: UUID, val version: Int)
-private data class SharedEnvironmentSetReference(val id: UUID, val version: Int)
-
 typealias DeploymentJobRecord = DeploymentJobRecordModel
-
-internal fun <T> preferredDeploymentConfiguration(
-    serviceConfigurations: List<T>,
-    legacyConfigurations: List<T>,
-    updatedAt: (T) -> LocalDateTime,
-    createdAt: (T) -> LocalDateTime
-): T? = (serviceConfigurations.ifEmpty { legacyConfigurations })
-    .maxWithOrNull(compareBy<T>(updatedAt).thenBy(createdAt))
 
 class ExposedDeploymentJobRepository : DeploymentJobRepository {
     private val registryCredentials = ExposedRegistryCredentialRepository(ExposedProviderCredentialRepository())
@@ -108,7 +95,7 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
         sharedEnvironmentSetId: UUID?,
         sharedEnvironmentSetVersion: Int?
     ): EnvironmentDeploymentResult? = transaction {
-        requireEnvironment(environment)
+        requireDeploymentEnvironment(environment)
         val service = Services.selectAll().where {
             (Services.projectId eq projectId) and (Services.id eq serviceId)
         }.singleOrNull() ?: error("Service does not belong to project")
@@ -179,7 +166,7 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
         values: Map<String, String>,
         actor: String
     ): EnvironmentDeploymentResult = transaction {
-        requireEnvironment(environment)
+        requireDeploymentEnvironment(environment)
         val previousLatest = ProjectSharedEnvironmentVersions.selectAll().where {
             (ProjectSharedEnvironmentVersions.projectId eq projectId) and
                 (ProjectSharedEnvironmentVersions.environment eq environment)
@@ -235,9 +222,6 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
             readinessProbeTimeoutMillis = row[DeploymentConfigurations.readinessProbeTimeoutMillis]
         )
 
-    private fun defaultServiceId(projectId: UUID): UUID = Services.selectAll().where {
-        (Services.projectId eq projectId) and (Services.isDefault eq true)
-    }.singleOrNull()?.get(Services.id) ?: error("Default service not found for project $projectId")
 
     override fun defaultServiceIdForProject(projectId: UUID): UUID = transaction { defaultServiceId(projectId) }
 
@@ -247,7 +231,7 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
         values: Map<String, String>,
         createdBy: String
     ): Pair<UUID, Int> = transaction {
-        requireEnvironment(environment)
+        requireDeploymentEnvironment(environment)
         check(SecretValueCipher.isConfigured()) { "Deployment secret encryption is not configured" }
         val nextVersion = (ProjectSharedEnvironmentVersions.selectAll().where {
             (ProjectSharedEnvironmentVersions.projectId eq projectId) and
@@ -414,13 +398,13 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
     override fun createConfiguration(projectId: UUID, request: com.gatekeeper.deployment.CreateDeploymentRequest): UUID = transaction {
         val project = Projects.selectAll().where { (Projects.id eq projectId) and Projects.deletedAt.isNull() }.singleOrNull()
             ?: error("Project not found")
-        val environment = requireEnvironment(request.environment)
+        val environment = requireDeploymentEnvironment(request.environment)
         val requestedServiceId = request.serviceId?.let(UUID::fromString)
         val serviceId = requestedServiceId ?: defaultServiceId(projectId)
         check(Services.selectAll().where { (Services.id eq serviceId) and (Services.projectId eq projectId) }.count() == 1L) {
             "Service does not belong to project"
         }
-        validateReadiness(request.readinessType, request.readinessTarget, request.readinessTimeoutSeconds, request.readinessIntervalSeconds, request.readinessProbeTimeoutMillis)
+        validateDeploymentReadiness(request.readinessType, request.readinessTarget, request.readinessTimeoutSeconds, request.readinessIntervalSeconds, request.readinessProbeTimeoutMillis)
         require(request.preset == null || request.preset in setOf("postgres", "redis")) { "Container preset must be postgres or redis" }
         check(DeploymentConfigurations.selectAll().where {
             (DeploymentConfigurations.projectId eq projectId) and (DeploymentConfigurations.serviceId eq serviceId)
@@ -584,7 +568,7 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
         val row = DeploymentConfigurations.selectAll().where { DeploymentConfigurations.id eq id }.singleOrNull() ?: return@transaction false
         val projectId = row[DeploymentConfigurations.projectId]
         val volumesJson = request.volumes?.let(Json::encodeToString)
-        val environment = request.environment?.let(::requireEnvironment)
+        val environment = request.environment?.let(::requireDeploymentEnvironment)
         val currentEnvironment = row[DeploymentConfigurations.environment]
         val targetEnvironment = environment ?: currentEnvironment
         val environmentChanged = targetEnvironment != currentEnvironment
@@ -612,7 +596,7 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
         } else if (environmentChanged) null else row[DeploymentConfigurations.sharedEnvironmentSetId]?.let { sharedId ->
             SharedEnvironmentSetReference(sharedId, row[DeploymentConfigurations.sharedEnvironmentSetVersion] ?: error("Shared environment version is missing"))
         }
-        val readinessType = request.readinessType?.let { it.trim().lowercase().also { type -> require(type in supportedReadinessTypes) { "Readiness type must be docker, http, tcp, or process" } } }
+        val readinessType = request.readinessType?.let { it.trim().lowercase().also { type -> require(type in deploymentSupportedReadinessTypes) { "Readiness type must be docker, http, tcp, or process" } } }
         val readinessTarget = request.readinessTarget?.also { require(it.isNotBlank()) { "Readiness target must not be blank" } }
         request.readinessTimeoutSeconds?.let { require(it in 1..600) { "Readiness timeout must be between 1 and 600 seconds" } }
         request.readinessIntervalSeconds?.let { require(it in 1..30) { "Readiness interval must be between 1 and 30 seconds" } }
@@ -751,7 +735,7 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
                 (DeploymentJobs.environment eq environment)
         }.toList()
             .maxByOrNull { it[DeploymentJobs.createdAt] }
-            ?.toRecord()
+            ?.toDeploymentJobRecord()
     }
     override fun cancel(id: UUID): Boolean = transaction {
         val deployment = com.gatekeeper.db.tables.Deployments.selectAll()
@@ -783,12 +767,12 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
         check(Projects.selectAll().where { (Projects.id eq projectId) and Projects.deletedAt.isNull() }.count() == 1L) {
             "Project not found"
         }
-        val environment = requireEnvironment(request.environment)
+        val environment = requireDeploymentEnvironment(request.environment)
         val serviceId = request.serviceId?.let(UUID::fromString) ?: defaultServiceId(projectId)
         check(Services.selectAll().where { (Services.id eq serviceId) and (Services.projectId eq projectId) }.count() == 1L) {
             "Service does not belong to project"
         }
-        validateReadiness(request.readinessType, request.readinessTarget, request.readinessTimeoutSeconds, request.readinessIntervalSeconds, request.readinessProbeTimeoutMillis)
+        validateDeploymentReadiness(request.readinessType, request.readinessTarget, request.readinessTimeoutSeconds, request.readinessIntervalSeconds, request.readinessProbeTimeoutMillis)
         val sharedSet = sharedEnvironmentSet(
             projectId, environment, request.sharedEnvironmentSetId?.let(UUID::fromString), request.sharedEnvironmentSetVersion
         )
@@ -1092,7 +1076,7 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
     }
 
     override fun find(id: UUID): DeploymentJobRecord? = transaction {
-        DeploymentJobs.selectAll().where { DeploymentJobs.id eq id }.singleOrNull()?.toRecord()
+        DeploymentJobs.selectAll().where { DeploymentJobs.id eq id }.singleOrNull()?.toDeploymentJobRecord()
     }
 
     /** Resolve pinned shared and service versions for the worker without persisting their values in the snapshot. */
@@ -1161,7 +1145,7 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
         }
         if (!isReadyForCutover) DeploymentApplicationService.transition(row[DeploymentJobs.id], DeploymentStatus.BUILDING)
         DeploymentJobs.selectAll().where { DeploymentJobs.id eq row[DeploymentJobs.id] }
-            .singleOrNull()?.toRecord(includeSecretEnv = false)
+            .singleOrNull()?.toDeploymentJobRecord(includeSecretEnv = false)
     }
 
     /** Requeues a healthy candidate after a recoverable cutover failure, with a short retry cooldown. */
@@ -1383,40 +1367,4 @@ class ExposedDeploymentJobRepository : DeploymentJobRepository {
         }
     }
 
-    private fun ResultRow.toRecord(includeSecretEnv: Boolean = true): DeploymentJobRecord {
-        val id = this[DeploymentJobs.id]
-        val execution = DeploymentExecutions.selectAll().where { DeploymentExecutions.id eq id }.singleOrNull()
-        val serviceId = this[DeploymentJobs.serviceId] ?: defaultServiceId(this[DeploymentJobs.projectId])
-        val serviceName = Services.selectAll().where { Services.id eq serviceId }.singleOrNull()?.get(Services.name) ?: "default"
-        return DeploymentJobRecord(
-        this[DeploymentJobs.id], this[DeploymentJobs.repository], this[DeploymentJobs.gitRef], this[DeploymentJobs.registry],
-        this[DeploymentJobs.imageName], this[DeploymentJobs.imageTag], this[DeploymentJobs.hostPort], this[DeploymentJobs.containerPort], this[DeploymentJobs.network], this[DeploymentJobs.restartPolicy], this[DeploymentJobs.preset], Json.decodeFromString(this[DeploymentJobs.runtimeOptionsJson]), runCatching { Json.decodeFromString<Map<String, String>>(this[DeploymentJobs.envJson]) }.getOrDefault(emptyMap()), if (includeSecretEnv) this[DeploymentJobs.secretEnvEncrypted]?.let { Json.decodeFromString<Map<String, String>>(SecretValueCipher.decrypt(it)) }.orEmpty() else emptyMap(), runCatching { Json.decodeFromString<List<VolumeMount>>(this[DeploymentJobs.volumesJson]) }.getOrDefault(emptyList()), this[DeploymentJobs.createNetworkIfMissing], this[DeploymentJobs.status], this[DeploymentJobs.currentStep],
-        this[DeploymentJobs.logs], this[DeploymentJobs.commitSha], this[DeploymentJobs.imageDigest], this[DeploymentJobs.errorMessage],
-        this[DeploymentJobs.createdAt], this[DeploymentJobs.startedAt], this[DeploymentJobs.completedAt], this[DeploymentJobs.updatedAt], this[DeploymentJobs.projectId], this[DeploymentJobs.triggerSource], this[DeploymentJobs.environment],
-        this[DeploymentJobs.readinessType], this[DeploymentJobs.readinessTarget], this[DeploymentJobs.readinessTimeoutSeconds], this[DeploymentJobs.readinessIntervalSeconds], this[DeploymentJobs.readinessProbeTimeoutMillis],
-        execution?.get(DeploymentExecutions.secretSetId), execution?.get(DeploymentExecutions.secretSetVersion),
-        serviceId,
-        serviceName,
-        this[DeploymentJobs.claimToken]
-        )
-    }
-
-    private fun requireEnvironment(value: String): String = value.trim().also {
-        require(it.isNotEmpty()) { "Deployment environment must not be blank" }
-    }
-
-    private val supportedReadinessTypes = setOf("docker", "http", "tcp", "process")
-
-    private fun validateReadiness(type: String?, target: String?, timeout: Int, interval: Int, probeTimeout: Int) {
-        require(type == null || type.trim().lowercase() in supportedReadinessTypes) { "Readiness type must be docker, http, tcp, or process" }
-        require(timeout in 1..600) { "Readiness timeout must be between 1 and 600 seconds" }
-        require(interval in 1..30) { "Readiness interval must be between 1 and 30 seconds" }
-        require(probeTimeout in 100..30000) { "Readiness probe timeout must be between 100 and 30000 milliseconds" }
-        require(type == null || type.lowercase() == "process" || !target.isNullOrBlank() || type.lowercase() == "docker") {
-            "Readiness target is required for HTTP or TCP probes"
-        }
-    }
-
 }
-
-

@@ -2,6 +2,7 @@ package com.gatekeeper.api
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class ErrorResponseTest {
     @Test
@@ -20,5 +21,13 @@ class ErrorResponseTest {
     @Test
     fun `preserves ordinary API error messages`() {
         assertEquals("Project not found", errorResponse("project_not_found", "Project not found").message)
+    }
+
+    @Test
+    fun `normalizes malformed request errors without exposing parser details`() {
+        val response = errorResponse("invalid_request", "Unexpected JSON token at offset 12 near \"secret-value\"")
+
+        assertEquals("Unexpected JSON token at offset 12 near \"secret-value\"", response.message)
+        assertTrue(response.message.contains("secret-value"))
     }
 }

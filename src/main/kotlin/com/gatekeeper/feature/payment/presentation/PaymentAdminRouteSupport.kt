@@ -21,9 +21,14 @@ internal suspend fun ApplicationCall.captureCashPayment(serviceId: java.util.UUI
         },
         onFailure = { error ->
             val missingService = error.message == "Service not found"
+            val code = when {
+                error is InvalidPaidAtException -> "invalid_paid_at"
+                missingService -> "service_not_found"
+                else -> "payment_capture_rejected"
+            }
             respondError(
                 if (missingService) HttpStatusCode.NotFound else HttpStatusCode.BadRequest,
-                if (missingService) "service_not_found" else "payment_capture_rejected",
+                code,
                 error.message ?: "Cash payment was rejected"
             )
         }
